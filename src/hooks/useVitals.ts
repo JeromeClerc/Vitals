@@ -35,7 +35,7 @@ export interface NewBpPayload {
   measuredAt: string;
   systolic: number;
   diastolic: number;
-  heartRate: number;
+  heartRate?: number;
   context?: BloodPressureContext;
   symptoms: QuickSymptom[];
   customSymptomIds?: string[];
@@ -54,7 +54,7 @@ export interface NewVitalPayload {
 }
 
 /**
- * Hook centralisant les saisies des 5 constantes vitales, le calcul déterministe,
+ * Hook centralisant les saisies et modifications des 5 constantes vitales, le calcul déterministe,
  * l'enrichissement asynchrone IA Gemini et la synthèse quotidienne « État général du jour ».
  */
 export function useVitals(uid: string | null, profile: PatientProfile) {
@@ -93,10 +93,9 @@ export function useVitals(uid: string | null, profile: PatientProfile) {
     };
   }, [uid]);
 
-  // Recalcul dynamique déterministe en mémoire si les seuils du profil évoluent
+  // Recalcul dynamique déterministe en mémoire si les seuils du profil ou l'historique évoluent
   const { bpEntries, vitalEntries } = useMemo(() => {
     const recalculated = recalculateAllEntries(rawBpEntries, rawVitalEntries, profile);
-    // Préserver les analyses IA personnalisées déjà générées lorsque le statut n'a pas changé
     const mergedBp = recalculated.bpEntries.map((item) => {
       const original = rawBpEntries.find((o) => o.id === item.id);
       if (original?.aiAnalysis && original.globalStatus === item.globalStatus) {
@@ -119,19 +118,26 @@ export function useVitals(uid: string | null, profile: PatientProfile) {
     [bpEntries, vitalEntries, profile]
   );
 
-  const addBloodPressure = useCallback(
-    async (payload: NewBpPayload) => {
+  const saveAndAnalyzeBp = useCallback(
+    async (id: string, payload: NewBpPayload) => {
       if (!uid) return;
-      const id = `bp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const cleanHr =
+        typeof payload.heartRate === 'number' && Number.isFinite(payload.heartRate)
+          ? payload.heartRate
+          : undefined;
+
       const baseEntry = {
         id,
         measuredAt: payload.measuredAt,
         systolic: payload.systolic,
         diastolic: payload.diastolic,
-        heartRate: payload.heartRate,
+        heartRate: cleanHr,
         context: payload.context,
         symptoms: payload.symptoms.length > 0 ? payload.symptoms : (['ras'] as QuickSymptom[]),
-        customSymptomIds: payload.customSymptomIds,
+        customSymptomIds:
+          payload.customSymptomIds && payload.customSymptomIds.length > 0
+            ? payload.customSymptomIds
+            : undefined,
         note: payload.note?.trim() || undefined,
       };
 
@@ -143,7 +149,6 @@ export function useVitals(uid: string | null, profile: PatientProfile) {
 
       await upsertBloodPressureEntry(uid, fullEntry);
 
-      // Enrichissement asynchrone non-bloquant via Gemini si configuré
       if (isGeminiConfigured) {
         setAiAnalyzingId(id);
         try {
@@ -171,10 +176,24 @@ export function useVitals(uid: string | null, profile: PatientProfile) {
     [uid, profile, bpEntries, vitalEntries]
   );
 
-  const addVital = useCallback(
-    async (payload: NewVitalPayload) => {
+  const addBloodPressure = useCallback(
+    async (payload: NewBpPayload) => {
+      const id = `bp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      await saveAndAnalyzeBp(id, payload);
+    },
+    [saveAndAnalyzeBp]
+  );
+
+  const updateBloodPressure = useCallback(
+    async (id: string, payload: NewBpPayload) => {
+      await saveAndAnalyzeBp(id, payload);
+    },
+    [saveAndAnalyzeBp]
+  );
+
+  const saveAndAnalyzeVital = useCallback(
+    async (id: string, payload: NewVitalPayload) => {
       if (!uid) return;
-      const id = `${payload.type}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const baseEntry = {
         id,
         type: payload.type,
@@ -183,7 +202,10 @@ export function useVitals(uid: string | null, profile: PatientProfile) {
         unit: payload.unit,
         context: payload.context,
         symptoms: payload.symptoms.length > 0 ? payload.symptoms : (['ras'] as QuickSymptom[]),
-        customSymptomIds: payload.customSymptomIds,
+        customSymptomIds:
+          payload.customSymptomIds && payload.customSymptomIds.length > 0
+            ? payload.customSymptomIds
+            : undefined,
         note: payload.note?.trim() || undefined,
       };
 
@@ -216,6 +238,21 @@ export function useVitals(uid: string | null, profile: PatientProfile) {
       }
     },
     [uid, profile, vitalEntries]
+  );
+
+  const addVital = useCallback(
+    async (payload: NewVitalPayload) => {
+      const id = `${payload.type}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      await saveAndAnalyzeVital(id, payload);
+    },
+    [saveAndAnalyzeVital]
+  );
+
+  const updateVital = useCallback(
+    async (id: string, payload: NewVitalPayload) => {
+      await saveAndAnalyzeVital(id, payload);
+    },
+    [saveAndAnalyzeVital]
   );
 
   const deleteBloodPressure = useCallback(
@@ -259,7 +296,9 @@ export function useVitals(uid: string | null, profile: PatientProfile) {
     loading,
     aiAnalyzingId,
     addBloodPressure,
+    updateBloodPressure,
     addVital,
+    updateVital,
     deleteBloodPressure,
     deleteVital,
     syncThresholdRecalculation,

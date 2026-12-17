@@ -95,7 +95,7 @@ export const StatsDashboard: React.FC<StatsDashboardProps> = ({
         fullDate: formatSwissDateTime(b.measuredAt),
         systolic: b.systolic,
         diastolic: b.diastolic,
-        heartRate: b.heartRate,
+        heartRate: typeof b.heartRate === 'number' ? b.heartRate : null,
       })),
     [bpFiltered]
   );
@@ -300,6 +300,7 @@ export const StatsDashboard: React.FC<StatsDashboardProps> = ({
                 />
                 <Line
                   type="monotone"
+                  connectNulls
                   dataKey="heartRate"
                   name="Pouls (BPM)"
                   stroke="#7c3aed"

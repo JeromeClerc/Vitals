@@ -1,14 +1,17 @@
-import React, { useMemo, useState } from 'react';
-import { format } from 'date-fns';
+import React, { useEffect, useMemo, useState } from 'react';
+import { format, parseISO } from 'date-fns';
 import {
+  Check,
   Droplets,
   Loader2,
+  Pencil,
   Plus,
   Scale,
   Thermometer,
   Trash2,
   TrendingUp,
   Wind,
+  X,
 } from 'lucide-react';
 import type { NewVitalPayload } from '../../hooks/useVitals';
 import { detectRapidWeightGain } from '../../services/evaluationEngine';
@@ -38,6 +41,7 @@ interface SingleVitalModuleProps {
   allVitalEntries: VitalEntry[];
   aiAnalyzingId: string | null;
   onAdd: (payload: NewVitalPayload) => Promise<void>;
+  onUpdate: (id: string, payload: NewVitalPayload) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
 }
 
@@ -47,6 +51,7 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
   allVitalEntries,
   aiAnalyzingId,
   onAdd,
+  onUpdate,
   onDelete,
 }) => {
   const [dateStr, setDateStr] = useState(() => format(new Date(), 'yyyy-MM-dd'));
@@ -58,7 +63,31 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
   const [note, setNote] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  // États d'édition en ligne
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDateStr, setEditDateStr] = useState('');
+  const [editTimeStr, setEditTimeStr] = useState('');
+  const [editValueStr, setEditValueStr] = useState('');
+  const [editUnit, setEditUnit] = useState<VitalUnit>('mmol/L');
+  const [editGlucoseContext, setEditGlucoseContext] = useState<'a_jeun' | 'post_prandial'>(
+    'a_jeun'
+  );
+  const [editSymptoms, setEditSymptoms] = useState<QuickSymptom[]>(['ras']);
+  const [editCustomSymptomIds, setEditCustomSymptomIds] = useState<string[]>([]);
+  const [editNote, setEditNote] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
+  const [updating, setUpdating] = useState(false);
+
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  // Réinitialiser l'édition en cours lorsqu'on change d'onglet de constante
+  useEffect(() => {
+    setEditingId(null);
+    setEditError(null);
+    setConfirmDeleteId(null);
+    setFormError(null);
+  }, [type]);
 
   const entries = useMemo(
     () => allVitalEntries.filter((v) => v.type === type),
@@ -111,6 +140,59 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
   }, [type, profile]);
 
   const Icon = config.icon;
+
+  const startEditing = (entry: VitalEntry) => {
+    const parsed = parseISO(entry.measuredAt);
+    setEditingId(entry.id);
+    setConfirmDeleteId(null);
+    setEditError(null);
+    setEditDateStr(format(parsed, 'yyyy-MM-dd'));
+    setEditTimeStr(format(parsed, 'HH:mm'));
+    setEditValueStr(String(entry.value));
+    setEditUnit(entry.unit);
+    setEditGlucoseContext(entry.context === 'post_prandial' ? 'post_prandial' : 'a_jeun');
+    setEditSymptoms(entry.symptoms.length > 0 ? entry.symptoms : ['ras']);
+    setEditCustomSymptomIds(entry.customSymptomIds ?? []);
+    setEditNote(entry.note ?? '');
+  };
+
+  const cancelEditing = () => {
+    setEditingId(null);
+    setEditError(null);
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingId) return;
+    setEditError(null);
+
+    const parsed = Number(editValueStr.replace(',', '.'));
+    const unitToUse = type === 'glucose' ? editUnit : config.unit;
+    const validationErr = validateVitalInput(type, parsed, unitToUse);
+    if (validationErr) {
+      setEditError(validationErr);
+      return;
+    }
+
+    setUpdating(true);
+    try {
+      await onUpdate(editingId, {
+        type,
+        measuredAt: combineDateAndTimeToIso(editDateStr, editTimeStr),
+        value: Number(parsed.toFixed(type === 'spo2' ? 0 : 2)),
+        unit: unitToUse,
+        context: type === 'glucose' ? editGlucoseContext : undefined,
+        symptoms: editSymptoms,
+        customSymptomIds: editCustomSymptomIds.length > 0 ? editCustomSymptomIds : undefined,
+        note: editNote.trim() || undefined,
+      });
+      setEditingId(null);
+    } catch (err: unknown) {
+      setEditError((err as Error)?.message || 'Erreur lors de la mise à jour.');
+    } finally {
+      setUpdating(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -274,12 +356,136 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
         ) : (
           <div className="max-h-[540px] space-y-2.5 overflow-y-auto pr-1">
             {entries.map((entry) => {
+              const isEditingThis = editingId === entry.id;
               const symptomsText = formatSymptomsList(
                 entry.symptoms,
                 entry.customSymptomIds,
                 profile.customSymptoms
               );
               const isAnalyzing = aiAnalyzingId === entry.id;
+
+              if (isEditingThis) {
+                return (
+                  <form
+                    key={entry.id}
+                    onSubmit={handleSaveEdit}
+                    className="space-y-3 rounded-xl border-2 border-sky-500 bg-white p-3.5 shadow-md dark:border-sky-400 dark:bg-slate-900"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-sky-700 dark:text-sky-300">
+                        Modification de la mesure ({config.title})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={cancelEditing}
+                        aria-label="Annuler la modification"
+                        className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <DatePicker value={editDateStr} onChange={setEditDateStr} />
+                      <TimePicker value={editTimeStr} onChange={setEditTimeStr} />
+
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          step={type === 'glucose' && editUnit === 'g/L' ? '0.01' : config.step}
+                          required
+                          aria-label={`Modifier ${config.title}`}
+                          value={editValueStr}
+                          onChange={(e) => setEditValueStr(e.target.value)}
+                          className="h-10 w-24 rounded-lg border border-slate-300 bg-white px-3 text-center text-sm font-semibold tabular-nums text-slate-900 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                        />
+                        <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">
+                          {type === 'glucose' ? editUnit : config.unit}
+                        </span>
+                      </div>
+
+                      {type === 'glucose' && (
+                        <div
+                          className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-800"
+                          role="group"
+                          aria-label="Modifier contexte glycémique"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setEditGlucoseContext('a_jeun')}
+                            className={`rounded-md px-2.5 py-1.5 text-xs font-semibold transition ${
+                              editGlucoseContext === 'a_jeun'
+                                ? 'bg-sky-600 text-white shadow-sm'
+                                : 'text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            À jeun
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditGlucoseContext('post_prandial')}
+                            className={`rounded-md px-2.5 py-1.5 text-xs font-semibold transition ${
+                              editGlucoseContext === 'post_prandial'
+                                ? 'bg-sky-600 text-white shadow-sm'
+                                : 'text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            Après repas
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <SymptomChips
+                      selected={editSymptoms}
+                      selectedCustomIds={editCustomSymptomIds}
+                      customCatalog={profile.customSymptoms}
+                      onChange={(nextSymp, nextCustom) => {
+                        setEditSymptoms(nextSymp);
+                        setEditCustomSymptomIds(nextCustom);
+                      }}
+                    />
+
+                    <input
+                      type="text"
+                      value={editNote}
+                      onChange={(e) => setEditNote(e.target.value)}
+                      placeholder="Note ou contexte optionnel…"
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-800 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    />
+
+                    {editError && (
+                      <p className="rounded-lg bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+                        {editError}
+                      </p>
+                    )}
+
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={cancelEditing}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      >
+                        Annuler
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={updating}
+                        className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-sky-700 disabled:opacity-60"
+                      >
+                        {updating ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Check className="h-3.5 w-3.5" />
+                        )}
+                        <span>Enregistrer</span>
+                      </button>
+                    </div>
+                  </form>
+                );
+              }
+
               const weightTrend =
                 type === 'weight'
                   ? detectRapidWeightGain(
@@ -291,7 +497,6 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
                     )
                   : null;
 
-              // Détermine si le chiffre brut est hors zone verte (indépendamment d'un symptôme critique)
               const valueIsOutOfGreen =
                 entry.status !== 'green' &&
                 !(
@@ -332,8 +537,19 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5">
                       <StatusBadge status={entry.status} />
+
+                      <button
+                        type="button"
+                        onClick={() => startEditing(entry)}
+                        aria-label="Modifier cette mesure"
+                        title="Modifier"
+                        className="rounded-md p-1 text-slate-500 transition hover:bg-white/80 hover:text-sky-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-sky-400"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+
                       {confirmDeleteId === entry.id ? (
                         <div className="flex items-center gap-1">
                           <button
@@ -359,6 +575,7 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
                           type="button"
                           onClick={() => setConfirmDeleteId(entry.id)}
                           aria-label="Supprimer cette mesure"
+                          title="Supprimer"
                           className="rounded-md p-1 text-slate-400 transition hover:bg-white/70 hover:text-rose-600 dark:hover:bg-slate-800"
                         >
                           <Trash2 className="h-3.5 w-3.5" />

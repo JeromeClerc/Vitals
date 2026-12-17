@@ -255,12 +255,16 @@ export const DailyOverviewTimeline: React.FC<DailyOverviewTimelineProps> = ({
                                 unit="mmHg"
                                 status={bp.fieldStatuses.diastolic}
                               />
-                              <span>•</span>
-                              <HighlightedNumber
-                                value={bp.heartRate}
-                                unit="bpm"
-                                status={bp.fieldStatuses.heartRate}
-                              />
+                              {typeof bp.heartRate === 'number' && (
+                                <>
+                                  <span>•</span>
+                                  <HighlightedNumber
+                                    value={bp.heartRate}
+                                    unit="bpm"
+                                    status={bp.fieldStatuses.heartRate ?? 'green'}
+                                  />
+                                </>
+                              )}
                               {bp.context && (
                                 <span className="text-slate-500">
                                   ({BP_CONTEXT_LABELS[bp.context]})

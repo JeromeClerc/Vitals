@@ -1,0 +1,8 @@
+{
+  "projects": {
+    "Vitals": "vitals-suivi-vd",
+    "default": "vitals-suivi-vd"
+  },
+  "targets": {},
+  "etags": {}
+}

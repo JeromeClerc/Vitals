@@ -108,7 +108,7 @@ export interface BloodPressureEntry {
   measuredAt: string; // ISO 8601
   systolic: number;
   diastolic: number;
-  heartRate: number;
+  heartRate?: number;
   context?: BloodPressureContext;
   symptoms: QuickSymptom[];
   customSymptomIds?: string[];
@@ -116,7 +116,7 @@ export interface BloodPressureEntry {
   fieldStatuses: {
     systolic: StatusLevel;
     diastolic: StatusLevel;
-    heartRate: StatusLevel;
+    heartRate?: StatusLevel;
   };
   globalStatus: StatusLevel; // règle du pire statut
   aiAnalysis?: {

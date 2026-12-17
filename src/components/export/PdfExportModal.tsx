@@ -382,7 +382,11 @@ const VectorSvgBpChart: React.FC<{
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
 
-  const allVals = entries.flatMap((e) => [e.systolic, e.diastolic, e.heartRate]);
+  const allVals = entries.flatMap((e) =>
+    typeof e.heartRate === 'number'
+      ? [e.systolic, e.diastolic, e.heartRate]
+      : [e.systolic, e.diastolic]
+  );
   const minY = Math.min(55, ...(allVals.length ? allVals : [60])) - 5;
   const maxY = Math.max(165, ...(allVals.length ? allVals : [160])) + 5;
 
@@ -392,7 +396,10 @@ const VectorSvgBpChart: React.FC<{
 
   const sysPoints = entries.map((e, i) => `${mapX(i)},${mapY(e.systolic)}`).join(' ');
   const diaPoints = entries.map((e, i) => `${mapX(i)},${mapY(e.diastolic)}`).join(' ');
-  const hrPoints = entries.map((e, i) => `${mapX(i)},${mapY(e.heartRate)}`).join(' ');
+  const hrPoints = entries
+    .map((e, i) => (typeof e.heartRate === 'number' ? `${mapX(i)},${mapY(e.heartRate)}` : null))
+    .filter((pt): pt is string => pt !== null)
+    .join(' ');
 
   return (
     <div className="rounded border border-slate-300 p-1.5">
@@ -447,13 +454,15 @@ const VectorSvgBpChart: React.FC<{
             ))}
             <polyline fill="none" stroke="#0369a1" strokeWidth="2" points={sysPoints} />
             <polyline fill="none" stroke="#0f766e" strokeWidth="1.7" points={diaPoints} />
-            <polyline
-              fill="none"
-              stroke="#7c3aed"
-              strokeWidth="1.3"
-              strokeDasharray="3 2"
-              points={hrPoints}
-            />
+            {hrPoints && (
+              <polyline
+                fill="none"
+                stroke="#7c3aed"
+                strokeWidth="1.3"
+                strokeDasharray="3 2"
+                points={hrPoints}
+              />
+            )}
             {entries.map((e, i) => (
               <g key={`pt-${e.id}`}>
                 <circle cx={mapX(i)} cy={mapY(e.systolic)} r="2.8" fill="#0369a1" />

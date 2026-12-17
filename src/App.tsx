@@ -52,7 +52,9 @@ export const App: React.FC = () => {
     dailyOverviews,
     aiAnalyzingId,
     addBloodPressure,
+    updateBloodPressure,
     addVital,
+    updateVital,
     deleteBloodPressure,
     deleteVital,
     syncThresholdRecalculation,
@@ -117,6 +119,7 @@ export const App: React.FC = () => {
           entries={bpEntries}
           aiAnalyzingId={aiAnalyzingId}
           onAdd={addBloodPressure}
+          onUpdate={updateBloodPressure}
           onDelete={deleteBloodPressure}
         />
       );
@@ -128,6 +131,7 @@ export const App: React.FC = () => {
         allVitalEntries={vitalEntries}
         aiAnalyzingId={aiAnalyzingId}
         onAdd={addVital}
+        onUpdate={updateVital}
         onDelete={deleteVital}
       />
     );

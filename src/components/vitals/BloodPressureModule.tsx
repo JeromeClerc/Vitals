@@ -1,6 +1,15 @@
 import React, { useState } from 'react';
-import { format } from 'date-fns';
-import { HeartPulse, Loader2, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { format, parseISO } from 'date-fns';
+import {
+  Check,
+  HeartPulse,
+  Loader2,
+  Pencil,
+  Plus,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type { NewBpPayload } from '../../hooks/useVitals';
 import type {
   BloodPressureContext,
@@ -26,6 +35,7 @@ interface BloodPressureModuleProps {
   entries: BloodPressureEntry[];
   aiAnalyzingId: string | null;
   onAdd: (payload: NewBpPayload) => Promise<void>;
+  onUpdate: (id: string, payload: NewBpPayload) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
 }
 
@@ -34,8 +44,10 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
   entries,
   aiAnalyzingId,
   onAdd,
+  onUpdate,
   onDelete,
 }) => {
+  // États du formulaire d'ajout
   const [dateStr, setDateStr] = useState(() => format(new Date(), 'yyyy-MM-dd'));
   const [timeStr, setTimeStr] = useState(() => format(new Date(), 'HH:mm'));
   const [systolic, setSystolic] = useState('');
@@ -47,7 +59,79 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
   const [note, setNote] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  // États d'édition en ligne et de suppression dans l'historique
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDateStr, setEditDateStr] = useState('');
+  const [editTimeStr, setEditTimeStr] = useState('');
+  const [editSystolic, setEditSystolic] = useState('');
+  const [editDiastolic, setEditDiastolic] = useState('');
+  const [editHeartRate, setEditHeartRate] = useState('');
+  const [editContext, setEditContext] = useState<BloodPressureContext>('repos');
+  const [editSymptoms, setEditSymptoms] = useState<QuickSymptom[]>(['ras']);
+  const [editCustomSymptomIds, setEditCustomSymptomIds] = useState<string[]>([]);
+  const [editNote, setEditNote] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
+  const [updating, setUpdating] = useState(false);
+
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const startEditing = (entry: BloodPressureEntry) => {
+    const parsed = parseISO(entry.measuredAt);
+    setEditingId(entry.id);
+    setConfirmDeleteId(null);
+    setEditError(null);
+    setEditDateStr(format(parsed, 'yyyy-MM-dd'));
+    setEditTimeStr(format(parsed, 'HH:mm'));
+    setEditSystolic(String(entry.systolic));
+    setEditDiastolic(String(entry.diastolic));
+    setEditHeartRate(typeof entry.heartRate === 'number' ? String(entry.heartRate) : '');
+    setEditContext(entry.context ?? 'repos');
+    setEditSymptoms(entry.symptoms.length > 0 ? entry.symptoms : ['ras']);
+    setEditCustomSymptomIds(entry.customSymptomIds ?? []);
+    setEditNote(entry.note ?? '');
+  };
+
+  const cancelEditing = () => {
+    setEditingId(null);
+    setEditError(null);
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingId) return;
+    setEditError(null);
+
+    const sysNum = Number(editSystolic);
+    const diaNum = Number(editDiastolic);
+    const hrTrim = editHeartRate.trim();
+    const hrNum = hrTrim !== '' ? Number(hrTrim) : undefined;
+
+    const validationError = validateBloodPressureInput(sysNum, diaNum, hrNum);
+    if (validationError) {
+      setEditError(validationError);
+      return;
+    }
+
+    setUpdating(true);
+    try {
+      await onUpdate(editingId, {
+        measuredAt: combineDateAndTimeToIso(editDateStr, editTimeStr),
+        systolic: Math.round(sysNum),
+        diastolic: Math.round(diaNum),
+        heartRate: hrNum !== undefined ? Math.round(hrNum) : undefined,
+        context: editContext,
+        symptoms: editSymptoms,
+        customSymptomIds: editCustomSymptomIds.length > 0 ? editCustomSymptomIds : undefined,
+        note: editNote.trim() || undefined,
+      });
+      setEditingId(null);
+    } catch (err: unknown) {
+      setEditError((err as Error)?.message || 'Erreur lors de la mise à jour.');
+    } finally {
+      setUpdating(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -55,7 +139,8 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
 
     const sysNum = Number(systolic);
     const diaNum = Number(diastolic);
-    const hrNum = Number(heartRate);
+    const hrTrimmed = heartRate.trim();
+    const hrNum = hrTrimmed !== '' ? Number(hrTrimmed) : undefined;
 
     const validationError = validateBloodPressureInput(sysNum, diaNum, hrNum);
     if (validationError) {
@@ -69,14 +154,13 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
         measuredAt: combineDateAndTimeToIso(dateStr, timeStr),
         systolic: Math.round(sysNum),
         diastolic: Math.round(diaNum),
-        heartRate: Math.round(hrNum),
+        heartRate: hrNum !== undefined ? Math.round(hrNum) : undefined,
         context,
         symptoms,
         customSymptomIds: customSymptomIds.length > 0 ? customSymptomIds : undefined,
         note: note.trim() || undefined,
       });
 
-      // Réinitialiser les champs de saisie tout en actualisant l'heure
       setSystolic('');
       setDiastolic('');
       setHeartRate('');
@@ -111,7 +195,7 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
                 {profile.thresholds.diastolic.greenMin}–{profile.thresholds.diastolic.greenMax}{' '}
                 mmHg
               </span>{' '}
-              • Pouls{' '}
+              • Pouls (opt.){' '}
               <span className="font-medium text-emerald-700 dark:text-emerald-400">
                 {profile.thresholds.heartRate.greenMin}–{profile.thresholds.heartRate.greenMax} BPM
               </span>
@@ -125,7 +209,7 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
         onSubmit={handleSubmit}
         className="space-y-3 rounded-xl border border-slate-200/90 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-800/40"
       >
-        {/* Ligne principale : Date + Heure + SYS + DIA + Pouls + Contexte + Bouton "+" */}
+        {/* Ligne principale : Date + Heure + SYS* + DIA* + Pouls (optionnel) + Contexte + Bouton "+" */}
         <div className="flex flex-wrap items-center gap-2">
           <DatePicker value={dateStr} onChange={setDateStr} />
           <TimePicker value={timeStr} onChange={setTimeStr} />
@@ -135,8 +219,8 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
               type="number"
               inputMode="numeric"
               required
-              placeholder="SYS"
-              aria-label="Systolique (mmHg)"
+              placeholder="SYS *"
+              aria-label="Systolique (mmHg, obligatoire)"
               value={systolic}
               onChange={(e) => setSystolic(e.target.value)}
               className="h-10 w-[72px] rounded-lg border border-slate-200 bg-white px-2.5 text-center text-sm font-semibold tabular-nums text-slate-900 shadow-sm focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/25 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
@@ -146,11 +230,11 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
               type="number"
               inputMode="numeric"
               required
-              placeholder="DIA"
-              aria-label="Diastolique (mmHg)"
+              placeholder="DIA *"
+              aria-label="Diastolique (mmHg, obligatoire)"
               value={diastolic}
               onChange={(e) => setDiastolic(e.target.value)}
-              className="h-10 w-[68px] rounded-lg border border-slate-200 bg-white px-2.5 text-center text-sm font-semibold tabular-nums text-slate-900 shadow-sm focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/25 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+              className="h-10 w-[70px] rounded-lg border border-slate-200 bg-white px-2.5 text-center text-sm font-semibold tabular-nums text-slate-900 shadow-sm focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/25 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
             />
             <span className="text-[11px] font-medium text-slate-500">mmHg</span>
           </div>
@@ -159,12 +243,11 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
             <input
               type="number"
               inputMode="numeric"
-              required
-              placeholder="Pouls"
-              aria-label="Pouls (BPM)"
+              placeholder="Pouls (opt.)"
+              aria-label="Pouls en BPM (optionnel)"
               value={heartRate}
               onChange={(e) => setHeartRate(e.target.value)}
-              className="h-10 w-[72px] rounded-lg border border-slate-200 bg-white px-2.5 text-center text-sm font-semibold tabular-nums text-slate-900 shadow-sm focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/25 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+              className="h-10 w-[92px] rounded-lg border border-slate-200 bg-white px-2.5 text-center text-sm font-semibold tabular-nums text-slate-900 shadow-sm placeholder:text-xs placeholder:font-normal focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/25 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
             />
             <span className="text-[11px] font-medium text-slate-500">BPM</span>
           </div>
@@ -190,7 +273,7 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
             className="ml-auto inline-flex h-10 min-w-[44px] items-center justify-center gap-1 rounded-lg bg-sky-600 px-3.5 text-sm font-semibold text-white shadow-sm transition hover:bg-sky-700 focus:outline-none focus:ring-2 focus:ring-sky-500/40 disabled:opacity-60"
           >
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-5 w-5" />}
-            <span className=" sm:inline">Ajouter</span>
+            <span className="sm:inline">Ajouter</span>
           </button>
         </div>
 
@@ -238,12 +321,139 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
         ) : (
           <div className="max-h-[540px] space-y-2.5 overflow-y-auto pr-1">
             {entries.map((entry) => {
+              const isEditingThis = editingId === entry.id;
               const symptomsText = formatSymptomsList(
                 entry.symptoms,
                 entry.customSymptomIds,
                 profile.customSymptoms
               );
               const isAnalyzing = aiAnalyzingId === entry.id;
+
+              if (isEditingThis) {
+                return (
+                  <form
+                    key={entry.id}
+                    onSubmit={handleSaveEdit}
+                    className="space-y-3 rounded-xl border-2 border-sky-500 bg-white p-3.5 shadow-md dark:border-sky-400 dark:bg-slate-900"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-sky-700 dark:text-sky-300">
+                        Modification de la mesure
+                      </span>
+                      <button
+                        type="button"
+                        onClick={cancelEditing}
+                        aria-label="Annuler la modification"
+                        className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <DatePicker value={editDateStr} onChange={setEditDateStr} />
+                      <TimePicker value={editTimeStr} onChange={setEditTimeStr} />
+
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          required
+                          placeholder="SYS *"
+                          aria-label="Modifier systolique (mmHg)"
+                          value={editSystolic}
+                          onChange={(e) => setEditSystolic(e.target.value)}
+                          className="h-10 w-[70px] rounded-lg border border-slate-300 bg-white px-2 text-center text-sm font-semibold tabular-nums text-slate-900 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                        />
+                        <span className="text-sm font-bold text-slate-400">/</span>
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          required
+                          placeholder="DIA *"
+                          aria-label="Modifier diastolique (mmHg)"
+                          value={editDiastolic}
+                          onChange={(e) => setEditDiastolic(e.target.value)}
+                          className="h-10 w-[68px] rounded-lg border border-slate-300 bg-white px-2 text-center text-sm font-semibold tabular-nums text-slate-900 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                        />
+                        <span className="text-[11px] font-medium text-slate-500">mmHg</span>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          placeholder="Pouls (opt.)"
+                          aria-label="Modifier pouls (BPM, optionnel)"
+                          value={editHeartRate}
+                          onChange={(e) => setEditHeartRate(e.target.value)}
+                          className="h-10 w-[88px] rounded-lg border border-slate-300 bg-white px-2 text-center text-sm font-semibold tabular-nums text-slate-900 placeholder:text-xs placeholder:font-normal focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                        />
+                        <span className="text-[11px] font-medium text-slate-500">BPM</span>
+                      </div>
+
+                      <select
+                        value={editContext}
+                        aria-label="Modifier le contexte"
+                        onChange={(e) => setEditContext(e.target.value as BloodPressureContext)}
+                        className="h-10 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      >
+                        {(Object.keys(BP_CONTEXT_LABELS) as BloodPressureContext[]).map((ctx) => (
+                          <option key={ctx} value={ctx}>
+                            {BP_CONTEXT_LABELS[ctx]}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <SymptomChips
+                      selected={editSymptoms}
+                      selectedCustomIds={editCustomSymptomIds}
+                      customCatalog={profile.customSymptoms}
+                      onChange={(nextSymp, nextCustom) => {
+                        setEditSymptoms(nextSymp);
+                        setEditCustomSymptomIds(nextCustom);
+                      }}
+                    />
+
+                    <input
+                      type="text"
+                      value={editNote}
+                      onChange={(e) => setEditNote(e.target.value)}
+                      placeholder="Note ou ressenti optionnel…"
+                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-800 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    />
+
+                    {editError && (
+                      <p className="rounded-lg bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+                        {editError}
+                      </p>
+                    )}
+
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={cancelEditing}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      >
+                        Annuler
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={updating}
+                        className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-sky-700 disabled:opacity-60"
+                      >
+                        {updating ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Check className="h-3.5 w-3.5" />
+                        )}
+                        <span>Enregistrer</span>
+                      </button>
+                    </div>
+                  </form>
+                );
+              }
 
               return (
                 <article
@@ -259,22 +469,37 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
                         value={entry.systolic}
                         status={entry.fieldStatuses.systolic}
                       />
-                      <span className="text-slate-400 font-medium">/</span>
+                      <span className="font-medium text-slate-400">/</span>
                       <HighlightedNumber
                         value={entry.diastolic}
                         unit="mmHg"
                         status={entry.fieldStatuses.diastolic}
                       />
-                      <span className="mx-1 text-slate-400">•</span>
-                      <HighlightedNumber
-                        value={entry.heartRate}
-                        unit="bpm"
-                        status={entry.fieldStatuses.heartRate}
-                      />
+                      {typeof entry.heartRate === 'number' && (
+                        <>
+                          <span className="mx-1 text-slate-400">•</span>
+                          <HighlightedNumber
+                            value={entry.heartRate}
+                            unit="bpm"
+                            status={entry.fieldStatuses.heartRate ?? 'green'}
+                          />
+                        </>
+                      )}
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5">
                       <StatusBadge status={entry.globalStatus} />
+
+                      <button
+                        type="button"
+                        onClick={() => startEditing(entry)}
+                        aria-label="Modifier cette mesure"
+                        title="Modifier"
+                        className="rounded-md p-1 text-slate-500 transition hover:bg-white/80 hover:text-sky-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-sky-400"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+
                       {confirmDeleteId === entry.id ? (
                         <div className="flex items-center gap-1">
                           <button

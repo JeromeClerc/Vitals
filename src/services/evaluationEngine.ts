@@ -191,17 +191,23 @@ export function evaluateBloodPressureEntry(
   profile: PatientProfile,
   existingEntries: BloodPressureEntry[] = []
 ): Pick<BloodPressureEntry, 'fieldStatuses' | 'globalStatus' | 'aiAnalysis'> {
-  const fieldStatuses = {
+  const hasHeartRate =
+    typeof input.heartRate === 'number' && Number.isFinite(input.heartRate);
+
+  const fieldStatuses: BloodPressureEntry['fieldStatuses'] = {
     systolic: evaluateThreshold(input.systolic, profile.thresholds.systolic),
     diastolic: evaluateThreshold(input.diastolic, profile.thresholds.diastolic),
-    heartRate: evaluateThreshold(input.heartRate, profile.thresholds.heartRate),
+    ...(hasHeartRate
+      ? { heartRate: evaluateThreshold(input.heartRate!, profile.thresholds.heartRate) }
+      : {}),
   };
 
-  let globalStatus = worstStatus([
-    fieldStatuses.systolic,
-    fieldStatuses.diastolic,
-    fieldStatuses.heartRate,
-  ]);
+  const statusList: StatusLevel[] = [fieldStatuses.systolic, fieldStatuses.diastolic];
+  if (fieldStatuses.heartRate) {
+    statusList.push(fieldStatuses.heartRate);
+  }
+
+  let globalStatus = worstStatus(statusList);
 
   const dropAnalysis = detectSystolicRapidDrop(
     input.systolic,
@@ -247,19 +253,24 @@ function buildDeterministicBpAnalysis(
   const drivers: AiDriver[] = [];
   if (fieldStatuses.systolic !== 'green') drivers.push('systolic');
   if (fieldStatuses.diastolic !== 'green') drivers.push('diastolic');
-  if (fieldStatuses.heartRate !== 'green') drivers.push('heartRate');
+  if (fieldStatuses.heartRate && fieldStatuses.heartRate !== 'green') {
+    drivers.push('heartRate');
+  }
   if (dropAnalysis.dropped) drivers.push('trend');
   if (hasCriticalSymptoms(input.symptoms)) drivers.push('symptom');
 
   const isLowSys = input.systolic < profile.thresholds.systolic.greenMin;
   const isHighSys = input.systolic > profile.thresholds.systolic.greenMax;
+  const hasHr = typeof input.heartRate === 'number' && Number.isFinite(input.heartRate);
 
   if (globalStatus === 'green' && !dropAnalysis.dropped) {
     return {
       status: 'green',
       drivers,
       shortLabel: 'Constantes dans la zone cible',
-      explanation: `Tension (${input.systolic}/${input.diastolic} mmHg) et pouls (${input.heartRate} bpm) conformes aux repères habituels de ${profile.firstName}.`,
+      explanation: hasHr
+        ? `Tension (${input.systolic}/${input.diastolic} mmHg) et pouls (${input.heartRate} bpm) conformes aux repères habituels de ${profile.firstName}.`
+        : `Tension (${input.systolic}/${input.diastolic} mmHg) conforme aux repères habituels de ${profile.firstName}.`,
       suggestedAction: 'Poursuivre le suivi habituel au calme.',
     };
   }
@@ -285,7 +296,7 @@ function buildDeterministicBpAnalysis(
     if (fieldStatuses.diastolic === 'red') {
       parts.push(`diastolique à ${input.diastolic} mmHg`);
     }
-    if (fieldStatuses.heartRate === 'red') {
+    if (fieldStatuses.heartRate === 'red' && hasHr) {
       parts.push(`pouls à ${input.heartRate} bpm`);
     }
     return {
@@ -303,7 +314,9 @@ function buildDeterministicBpAnalysis(
   if (isLowSys) details.push(`systolique basse (${input.systolic} mmHg)`);
   if (isHighSys) details.push(`systolique élevée (${input.systolic} mmHg)`);
   if (fieldStatuses.diastolic !== 'green') details.push(`diastolique à ${input.diastolic} mmHg`);
-  if (fieldStatuses.heartRate !== 'green') details.push(`pouls à ${input.heartRate} bpm`);
+  if (fieldStatuses.heartRate && fieldStatuses.heartRate !== 'green' && hasHr) {
+    details.push(`pouls à ${input.heartRate} bpm`);
+  }
   if (hasCriticalSymptoms(input.symptoms)) {
     details.push(
       `symptôme signalé (${formatSymptomsList(input.symptoms, input.customSymptomIds, profile.customSymptoms)})`
@@ -546,8 +559,10 @@ export function buildDailyHealthOverviews(
       }
 
       if (bp.globalStatus !== 'green') {
+        const hrPart =
+          typeof bp.heartRate === 'number' ? ` • ${bp.heartRate} bpm` : ' mmHg';
         signals.push(
-          `TA ${bp.systolic}/${bp.diastolic} • ${bp.heartRate} bpm (${formatSwissTime(bp.measuredAt)})`
+          `TA ${bp.systolic}/${bp.diastolic}${hrPart} (${formatSwissTime(bp.measuredAt)})`
         );
       }
 

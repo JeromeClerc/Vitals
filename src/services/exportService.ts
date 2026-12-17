@@ -126,12 +126,16 @@ export function computeMedicalReportSummary(
 
   const sysValues = bpFiltered.map((b) => b.systolic);
   const diaValues = bpFiltered.map((b) => b.diastolic);
-  const hrValues = bpFiltered.map((b) => b.heartRate);
+  const hrValues = bpFiltered
+    .map((b) => b.heartRate)
+    .filter((v): v is number => typeof v === 'number');
 
   const bpAlerts = bpFiltered.filter(
     (b) => b.fieldStatuses.systolic !== 'green' || b.fieldStatuses.diastolic !== 'green'
   ).length;
-  const hrAlerts = bpFiltered.filter((b) => b.fieldStatuses.heartRate !== 'green').length;
+  const hrAlerts = bpFiltered.filter(
+    (b) => b.fieldStatuses.heartRate && b.fieldStatuses.heartRate !== 'green'
+  ).length;
 
   const weightVals = weightFiltered.map((w) => w.value);
   const latestWeight = weightVals.length > 0 ? weightVals[weightVals.length - 1] : null;
@@ -166,7 +170,10 @@ export function computeMedicalReportSummary(
       candidates.push({
         id: bp.id,
         measuredAt: bp.measuredAt,
-        constantSummary: `TA ${bp.systolic}/${bp.diastolic} mmHg • ${bp.heartRate} bpm`,
+        constantSummary:
+          typeof bp.heartRate === 'number'
+            ? `TA ${bp.systolic}/${bp.diastolic} mmHg • ${bp.heartRate} bpm`
+            : `TA ${bp.systolic}/${bp.diastolic} mmHg`,
         status: bp.globalStatus,
         symptomsAndNote: noteText || bp.aiAnalysis?.shortLabel || 'Écart de seuil',
         shortContext: bp.context ? BP_CONTEXT_LABELS[bp.context] : 'Suivi domicile',
@@ -648,7 +655,11 @@ function drawVectorBpChart(
     return;
   }
 
-  const allVals = entries.flatMap((e) => [e.systolic, e.diastolic, e.heartRate]);
+  const allVals = entries.flatMap((e) =>
+    typeof e.heartRate === 'number'
+      ? [e.systolic, e.diastolic, e.heartRate]
+      : [e.systolic, e.diastolic]
+  );
   const minY = Math.min(50, ...allVals, profile.thresholds.diastolic.orangeLowMin) - 5;
   const maxY = Math.max(170, ...allVals, profile.thresholds.systolic.orangeHighMax) + 5;
 
@@ -711,16 +722,21 @@ function drawVectorBpChart(
     );
   }
 
-  // Ligne Pouls
+  // Ligne Pouls (uniquement entre les points disposant d'un BPM renseigné)
+  const hrPts = entries
+    .map((e, idx) =>
+      typeof e.heartRate === 'number' ? { x: mapX(idx), y: mapY(e.heartRate) } : null
+    )
+    .filter((pt): pt is { x: number; y: number } => pt !== null);
+
   doc.setDrawColor(124, 58, 237);
   doc.setLineWidth(0.35);
-  for (let i = 1; i < entries.length; i++) {
-    doc.line(
-      mapX(i - 1),
-      mapY(entries[i - 1].heartRate),
-      mapX(i),
-      mapY(entries[i].heartRate)
-    );
+  for (let i = 1; i < hrPts.length; i++) {
+    doc.line(hrPts[i - 1].x, hrPts[i - 1].y, hrPts[i].x, hrPts[i].y);
+  }
+  if (hrPts.length === 1) {
+    doc.setFillColor(124, 58, 237);
+    doc.circle(hrPts[0].x, hrPts[0].y, 0.8, 'F');
   }
 
   entries.forEach((e, idx) => {
@@ -949,6 +965,7 @@ function buildFlatRowsForExport(
   const rows: Array<{ ts: number; row: FlatExportRow }> = [];
 
   for (const b of bpFiltered) {
+    const hasHr = typeof b.heartRate === 'number';
     rows.push({
       ts: parseISO(b.measuredAt).getTime(),
       row: {
@@ -956,12 +973,14 @@ function buildFlatRowsForExport(
         Date: formatSwissDate(b.measuredAt),
         Heure: formatSwissTime(b.measuredAt),
         Constante: 'Pression artérielle & Pouls',
-        Valeur_Affichée: `${b.systolic}/${b.diastolic} mmHg • ${b.heartRate} BPM`,
+        Valeur_Affichée: hasHr
+          ? `${b.systolic}/${b.diastolic} mmHg • ${b.heartRate} BPM`
+          : `${b.systolic}/${b.diastolic} mmHg`,
         Systolique_mmHg: b.systolic,
         Diastolique_mmHg: b.diastolic,
-        Pouls_BPM: b.heartRate,
+        Pouls_BPM: hasHr ? b.heartRate! : '',
         Valeur_Unique: '',
-        Unité: 'mmHg / BPM',
+        Unité: hasHr ? 'mmHg / BPM' : 'mmHg',
         Statut: STATUS_LABELS[b.globalStatus],
         Contexte: b.context ? BP_CONTEXT_LABELS[b.context] : '',
         Symptômes: formatSymptomsList(b.symptoms, b.customSymptomIds, profile.customSymptoms),

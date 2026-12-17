@@ -8,9 +8,13 @@ import {
   evaluateBloodPressureEntry,
   evaluateThreshold,
   evaluateVitalEntry,
+  recalculateAllEntries,
   worstStatus,
 } from './evaluationEngine';
-import { validateThresholdRange } from '../utils/validators';
+import {
+  validateBloodPressureInput,
+  validateThresholdRange,
+} from '../utils/validators';
 
 describe('evaluationEngine — Moteur déterministe & tendances', () => {
   const profile = createDefaultPatientProfile('test-patient');
@@ -226,5 +230,53 @@ describe('evaluationEngine — Moteur déterministe & tendances', () => {
         'spo2'
       ).valid
     ).toBe(true);
+  });
+
+  it('autorise la saisie et l’évaluation d’une tension artérielle sans pouls (BPM optionnel)', () => {
+    expect(validateBloodPressureInput(134, 80, undefined)).toBeNull();
+    expect(validateBloodPressureInput(134, 80, 15)).not.toBeNull(); // BPM invalide si fourni
+
+    const evaluated = evaluateBloodPressureEntry(
+      {
+        id: 'bp-no-hr',
+        measuredAt: '2026-12-17T12:00:00.000Z',
+        systolic: 134,
+        diastolic: 80,
+        symptoms: ['ras'],
+      },
+      profile,
+      []
+    );
+
+    expect(evaluated.fieldStatuses.systolic).toBe('green');
+    expect(evaluated.fieldStatuses.diastolic).toBe('green');
+    expect(evaluated.fieldStatuses.heartRate).toBeUndefined();
+    expect(evaluated.globalStatus).toBe('green');
+    expect(evaluated.aiAnalysis?.explanation).not.toContain('undefined');
+  });
+
+  it('recalcule proprement les statuts après édition d’une mesure erronée dans l’historique', () => {
+    const initialBp: BloodPressureEntry = {
+      id: 'bp-edit-1',
+      measuredAt: '2026-12-17T09:00:00.000Z',
+      systolic: 175, // erreur de frappe initiale -> red
+      diastolic: 80,
+      heartRate: 76,
+      symptoms: ['ras'],
+      fieldStatuses: { systolic: 'red', diastolic: 'green', heartRate: 'green' },
+      globalStatus: 'red',
+    };
+
+    // L'utilisateur corrige 175 -> 135 mmHg et retire le pouls
+    const editedBp: BloodPressureEntry = {
+      ...initialBp,
+      systolic: 135,
+      heartRate: undefined,
+    };
+
+    const recalculated = recalculateAllEntries([editedBp], [], profile);
+    expect(recalculated.bpEntries[0].globalStatus).toBe('green');
+    expect(recalculated.bpEntries[0].fieldStatuses.systolic).toBe('green');
+    expect(recalculated.bpEntries[0].fieldStatuses.heartRate).toBeUndefined();
   });
 });

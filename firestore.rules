@@ -52,9 +52,11 @@ service cloud.firestore {
           && request.resource.data.diastolic is number
           && request.resource.data.diastolic >= 25
           && request.resource.data.diastolic <= 170
-          && request.resource.data.heartRate is number
-          && request.resource.data.heartRate >= 20
-          && request.resource.data.heartRate <= 250
+          && (!('heartRate' in request.resource.data) || (
+            request.resource.data.heartRate is number
+            && request.resource.data.heartRate >= 20
+            && request.resource.data.heartRate <= 250
+          ))
           && isValidStatus(request.resource.data.globalStatus);
         allow delete: if isOwner(userId);
       }

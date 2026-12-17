@@ -123,7 +123,10 @@ export async function analyzeBloodPressureWithGemini(
     status: entry.globalStatus,
     drivers: [],
     shortLabel: 'Mesure enregistrée',
-    explanation: `Tension ${entry.systolic}/${entry.diastolic} mmHg, pouls ${entry.heartRate} bpm.`,
+    explanation:
+      typeof entry.heartRate === 'number'
+        ? `Tension ${entry.systolic}/${entry.diastolic} mmHg, pouls ${entry.heartRate} bpm.`
+        : `Tension ${entry.systolic}/${entry.diastolic} mmHg.`,
     suggestedAction: 'Poursuivre le suivi habituel.',
   };
 
@@ -136,7 +139,7 @@ export async function analyzeBloodPressureWithGemini(
       date: e.measuredAt,
       systolic: e.systolic,
       diastolic: e.diastolic,
-      heartRate: e.heartRate,
+      heartRate: e.heartRate ?? null,
       symptoms: e.symptoms,
       status: e.globalStatus,
     }));
@@ -146,6 +149,11 @@ export async function analyzeBloodPressureWithGemini(
     kg: w.value,
   }));
 
+  const hrPromptLine =
+    typeof entry.heartRate === 'number'
+      ? `${entry.heartRate} bpm (statut déterministe : ${entry.fieldStatuses.heartRate ?? 'green'})`
+      : 'non mesuré';
+
   const prompt = `Profil patiente :
 ${buildPatientContextSummary(profile)}
 
@@ -153,7 +161,7 @@ Nouvelle mesure de pression artérielle :
 - Date/Heure : ${entry.measuredAt}
 - Systolique : ${entry.systolic} mmHg (statut déterministe : ${entry.fieldStatuses.systolic})
 - Diastolique : ${entry.diastolic} mmHg (statut déterministe : ${entry.fieldStatuses.diastolic})
-- Pouls : ${entry.heartRate} bpm (statut déterministe : ${entry.fieldStatuses.heartRate})
+- Pouls : ${hrPromptLine}
 - Contexte : ${entry.context ?? 'non précisé'}
 - Symptômes : ${formatSymptomsList(entry.symptoms, entry.customSymptomIds, profile.customSymptoms)}
 - Note libre : ${entry.note ?? 'aucune'}

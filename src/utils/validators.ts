@@ -80,11 +80,12 @@ export function validateAllThresholds(
 
 /**
  * Valide les bornes physiologiques de saisie pour éviter les erreurs de frappe manifestes.
+ * Seules les pressions systolique et diastolique sont obligatoires ; le pouls (BPM) est optionnel.
  */
 export function validateBloodPressureInput(
   systolic: number,
   diastolic: number,
-  heartRate: number
+  heartRate?: number | null
 ): string | null {
   if (!Number.isFinite(systolic) || systolic < 50 || systolic > 260) {
     return 'La pression systolique doit être comprise entre 50 et 260 mmHg.';
@@ -95,8 +96,10 @@ export function validateBloodPressureInput(
   if (diastolic >= systolic) {
     return 'La pression diastolique doit être inférieure à la pression systolique.';
   }
-  if (!Number.isFinite(heartRate) || heartRate < 25 || heartRate > 240) {
-    return 'Le pouls doit être compris entre 25 et 240 BPM.';
+  if (heartRate !== undefined && heartRate !== null) {
+    if (!Number.isFinite(heartRate) || heartRate < 25 || heartRate > 240) {
+      return 'Lorsqu’il est renseigné, le pouls doit être compris entre 25 et 240 BPM.';
+    }
   }
   return null;
 }

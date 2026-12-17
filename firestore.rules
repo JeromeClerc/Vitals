@@ -1,0 +1,81 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Fonctions utilitaires d'authentification et de validation stricte
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidStatus(status) {
+      return status in ['green', 'orange', 'red'];
+    }
+
+    // Dossier privé de chaque compte familial / utilisateur
+    match /users/{userId} {
+      allow read, write: if false;
+
+      // 1. Profil patiente & seuils personnalisés
+      match /settings/patientProfile {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && request.resource.data.firstName is string
+          && request.resource.data.firstName.size() > 0
+          && request.resource.data.firstName.size() <= 100
+          && request.resource.data.lastName is string
+          && request.resource.data.lastName.size() > 0
+          && request.resource.data.lastName.size() <= 100
+          && request.resource.data.heightCm is number
+          && request.resource.data.heightCm >= 80
+          && request.resource.data.heightCm <= 250
+          && request.resource.data.referenceWeightKg is number
+          && request.resource.data.referenceWeightKg >= 20
+          && request.resource.data.referenceWeightKg <= 250
+          && request.resource.data.glucoseUnit in ['mmol/L', 'g/L'];
+        allow delete: if false;
+      }
+
+      // 2. Mesures de Pression artérielle & Pouls
+      match /bloodPressureEntries/{entryId} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && request.resource.data.id == entryId
+          && request.resource.data.measuredAt is string
+          && request.resource.data.systolic is number
+          && request.resource.data.systolic >= 45
+          && request.resource.data.systolic <= 270
+          && request.resource.data.diastolic is number
+          && request.resource.data.diastolic >= 25
+          && request.resource.data.diastolic <= 170
+          && request.resource.data.heartRate is number
+          && request.resource.data.heartRate >= 20
+          && request.resource.data.heartRate <= 250
+          && isValidStatus(request.resource.data.globalStatus);
+        allow delete: if isOwner(userId);
+      }
+
+      // 3. Autres constantes vitales (Glycémie, SpO2, Température, Poids)
+      match /vitalEntries/{entryId} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && request.resource.data.id == entryId
+          && request.resource.data.type in ['weight', 'glucose', 'spo2', 'temperature']
+          && request.resource.data.measuredAt is string
+          && request.resource.data.value is number
+          && request.resource.data.unit in ['kg', 'mmol/L', 'g/L', '%', '°C']
+          && isValidStatus(request.resource.data.status);
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    // Refuser tout accès non explicitement autorisé
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

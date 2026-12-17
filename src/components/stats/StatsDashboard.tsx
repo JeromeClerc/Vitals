@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { parseISO } from 'date-fns';
+import { isValid, isWithinInterval, parseISO } from 'date-fns';
 import {
   CartesianGrid,
   ComposedChart,
@@ -105,21 +105,57 @@ export const StatsDashboard: React.FC<StatsDashboardProps> = ({
     [vitalsFiltered]
   );
 
-  const weightChartData = useMemo(
-    () =>
-      weightEntries.map((w) => {
-        const trend = detectRapidWeightGain(w.value, w.measuredAt, weightEntries, profile, w.id);
-        return {
-          id: w.id,
-          label: formatShortDayMonth(w.measuredAt),
-          fullDate: formatSwissDateTime(w.measuredAt),
-          weight: w.value,
-          rapidGain: trend.hasRapidGain,
-          gainKg: trend.gainKg,
-        };
-      }),
-    [weightEntries, profile]
-  );
+  const weightChartData = useMemo(() => {
+    const items: Array<{
+      id: string;
+      ts: number;
+      label: string;
+      fullDate: string;
+      weight: number;
+      rapidGain: boolean;
+      gainKg: number;
+      isRefAnchor?: boolean;
+    }> = weightEntries.map((w) => {
+      const trend = detectRapidWeightGain(w.value, w.measuredAt, weightEntries, profile, w.id);
+      const deltaStr =
+        trend.daysSinceRef !== null && trend.daysSinceRef >= 0
+          ? ` (${trend.deltaFromRefKg >= 0 ? '+' : ''}${trend.deltaFromRefKg} kg en ${trend.daysSinceRef}j vs réf.)`
+          : '';
+      return {
+        id: w.id,
+        ts: parseISO(w.measuredAt).getTime(),
+        label: formatShortDayMonth(w.measuredAt),
+        fullDate: `${formatSwissDateTime(w.measuredAt)}${deltaStr}`,
+        weight: w.value,
+        rapidGain: trend.hasRapidGain,
+        gainKg: trend.gainKg,
+        isRefAnchor: false,
+      };
+    });
+
+    if (profile.referenceWeightDate) {
+      const refD = parseISO(profile.referenceWeightDate);
+      if (isValid(refD) && isWithinInterval(refD, { start: bounds.start, end: bounds.end })) {
+        const sameDayExists = weightEntries.some(
+          (w) => w.measuredAt.slice(0, 10) === profile.referenceWeightDate
+        );
+        if (!sameDayExists) {
+          items.push({
+            id: '__ref_weight_anchor__',
+            ts: refD.getTime(),
+            label: `${formatShortDayMonth(refD)} (Réf.)`,
+            fullDate: `Poids de référence du ${formatSwissDate(refD)} (${profile.referenceWeightKg} kg)`,
+            weight: profile.referenceWeightKg,
+            rapidGain: false,
+            gainKg: 0,
+            isRefAnchor: true,
+          });
+        }
+      }
+    }
+
+    return items.sort((a, b) => a.ts - b.ts);
+  }, [weightEntries, profile, bounds]);
 
   const glucoseChartData = useMemo(
     () =>
@@ -317,7 +353,11 @@ export const StatsDashboard: React.FC<StatsDashboardProps> = ({
       {/* 2. GRAPHIQUE POIDS avec marqueur automatique de hausse rapide */}
       <ChartCard
         title="2. Évolution du Poids (kg)"
-        subtitle={`Poids de référence : ~${profile.referenceWeightKg} kg • Marqueur rouge si prise rapide (+1 à +2 kg sur 2–3 jours)`}
+        subtitle={`Poids de référence : ~${profile.referenceWeightKg} kg${
+          profile.referenceWeightDate
+            ? ` (établi le ${formatSwissDate(profile.referenceWeightDate)})`
+            : ''
+        } • Marqueur rouge si prise rapide (+1 à +2 kg sur 2–3 jours)`}
         badge={
           rapidWeightWarning ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-800 dark:bg-rose-950 dark:text-rose-300">
@@ -351,7 +391,11 @@ export const StatsDashboard: React.FC<StatsDashboardProps> = ({
                   stroke="#10b981"
                   strokeDasharray="4 4"
                   label={{
-                    value: `Réf. ${profile.referenceWeightKg} kg`,
+                    value: `Réf. ${profile.referenceWeightKg} kg${
+                      profile.referenceWeightDate
+                        ? ` (${formatShortDayMonth(profile.referenceWeightDate)})`
+                        : ''
+                    }`,
                     position: 'insideBottomRight',
                     fontSize: 10,
                     fill: '#047857',
@@ -366,6 +410,19 @@ export const StatsDashboard: React.FC<StatsDashboardProps> = ({
                   dot={(props) => {
                     const { cx, cy, payload } = props;
                     if (typeof cx !== 'number' || typeof cy !== 'number') return <g key={props.key} />;
+                    if (payload?.isRefAnchor) {
+                      return (
+                        <circle
+                          key={payload.id}
+                          cx={cx}
+                          cy={cy}
+                          r={4.5}
+                          fill="#10b981"
+                          stroke="#ffffff"
+                          strokeWidth={1.5}
+                        />
+                      );
+                    }
                     if (payload?.rapidGain) {
                       return (
                         <g key={payload.id}>

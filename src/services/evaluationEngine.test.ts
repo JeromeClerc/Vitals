@@ -279,4 +279,67 @@ describe('evaluationEngine — Moteur déterministe & tendances', () => {
     expect(recalculated.bpEntries[0].fieldStatuses.systolic).toBe('green');
     expect(recalculated.bpEntries[0].fieldStatuses.heartRate).toBeUndefined();
   });
+
+  it('prend en compte la date du poids de référence dans les calculs d’évolution et de prise rapide', () => {
+    const datedProfile = {
+      ...profile,
+      referenceWeightKg: 51.0,
+      referenceWeightDate: '2026-12-15',
+    };
+
+    // 1. Prise rapide (+1.6 kg en 2 jours) détectée directement depuis la date du poids de référence sans pesée intermédiaire
+    const rapidFromRef = detectRapidWeightGain(
+      52.6,
+      '2026-12-17T08:00:00.000Z',
+      [],
+      datedProfile
+    );
+    expect(rapidFromRef.hasRapidGain).toBe(true);
+    expect(rapidFromRef.isCriticalGain).toBe(true);
+    expect(rapidFromRef.usedReferenceAsBaseline).toBe(true);
+    expect(rapidFromRef.daysSinceRef).toBe(2);
+
+    // 2. Évolution sur 14 jours (+1.4 kg) : calcule la durée écoulée et le rythme hebdomadaire (+0.7 kg/sem.)
+    const mediumEvolution = detectRapidWeightGain(
+      52.4,
+      '2026-12-29T08:00:00.000Z',
+      [],
+      datedProfile
+    );
+    expect(mediumEvolution.hasRapidGain).toBe(false);
+    expect(mediumEvolution.daysSinceRef).toBe(14);
+    expect(mediumEvolution.weeklyRateFromRefKg).toBe(0.7);
+
+    const evalAfterRef = evaluateVitalEntry(
+      {
+        id: 'w-after-ref',
+        type: 'weight',
+        measuredAt: '2026-12-29T08:00:00.000Z',
+        value: 52.4,
+        unit: 'kg',
+        symptoms: ['ras'],
+      },
+      datedProfile,
+      []
+    );
+    expect(evalAfterRef.status).toBe('orange');
+    expect(evalAfterRef.aiNote).toContain('15.12.2026');
+    expect(evalAfterRef.aiNote).toContain('14 j');
+
+    // 3. Une pesée ancienne (antérieure à la nouvelle date de référence) n'est pas faussement mise en alerte contre un poids de référence futur
+    const evalBeforeRef = evaluateVitalEntry(
+      {
+        id: 'w-before-ref',
+        type: 'weight',
+        measuredAt: '2026-12-01T08:00:00.000Z',
+        value: 49.2,
+        unit: 'kg',
+        symptoms: ['ras'],
+      },
+      datedProfile,
+      []
+    );
+    expect(evalBeforeRef.status).toBe('green');
+    expect(evalBeforeRef.aiNote).toContain('antérieure');
+  });
 });

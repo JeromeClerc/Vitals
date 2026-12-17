@@ -151,8 +151,11 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
                     {profile.heightCm} cm
                   </p>
                   <p>
-                    <strong>Poids réf. :</strong> ~{profile.referenceWeightKg} kg •{' '}
-                    <strong>Groupe sanguin :</strong> {profile.bloodType || 'Inconnu'}
+                    <strong>Poids réf. :</strong> ~{profile.referenceWeightKg} kg
+                    {report.weightStats.refDateLabel
+                      ? ` (${report.weightStats.refDateLabel})`
+                      : ''}{' '}
+                    • <strong>Gr. sanguin :</strong> {profile.bloodType || 'Inconnu'}
                   </p>
                   <p className="truncate">
                     <strong>Allergies :</strong>{' '}
@@ -206,7 +209,14 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
                 title="Poids (kg)"
                 main={
                   report.weightStats.latest !== null
-                    ? `${report.weightStats.latest} kg (${report.weightStats.deltaRef! >= 0 ? '+' : ''}${report.weightStats.deltaRef})`
+                    ? `${report.weightStats.latest} kg (${
+                        report.weightStats.deltaRef! >= 0 ? '+' : ''
+                      }${report.weightStats.deltaRef}${
+                        report.weightStats.daysSinceRef !== null &&
+                        report.weightStats.daysSinceRef >= 0
+                          ? ` / ${report.weightStats.daysSinceRef}j`
+                          : ''
+                      })`
                     : '—'
                 }
                 sub={
@@ -217,7 +227,11 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
                 target={
                   report.weightStats.hasRapidGain
                     ? '▲ Hausse rapide'
-                    : `Réf. ~${profile.referenceWeightKg} kg`
+                    : `Réf. ~${profile.referenceWeightKg} kg${
+                        report.weightStats.refDateLabel
+                          ? ` (${report.weightStats.refDateLabel})`
+                          : ''
+                      }`
                 }
                 alerts={report.weightStats.alerts}
               />
@@ -515,6 +529,9 @@ const VectorSvgWeightChart: React.FC<{
       <svg viewBox={`0 0 ${width} ${height}`} className="h-[33mm] w-full">
         <text x={6} y={13} fontSize="9.5" fontWeight="bold" fill="#0f172a">
           Poids (kg) — Réf. ~{profile.referenceWeightKg} kg
+          {profile.referenceWeightDate
+            ? ` (${formatSwissDate(profile.referenceWeightDate)})`
+            : ''}
         </text>
         <line
           x1={padL}

@@ -1,4 +1,4 @@
-import { parseISO } from 'date-fns';
+import { differenceInCalendarDays, isValid, parseISO, startOfDay } from 'date-fns';
 import { jsPDF } from 'jspdf';
 import * as XLSX from 'xlsx';
 import type {
@@ -70,6 +70,8 @@ export interface MedicalReportSummary {
     min: number | null;
     max: number | null;
     deltaRef: number | null;
+    refDateLabel: string | null;
+    daysSinceRef: number | null;
     hasRapidGain: boolean;
     alerts: number;
   };
@@ -138,7 +140,23 @@ export function computeMedicalReportSummary(
   ).length;
 
   const weightVals = weightFiltered.map((w) => w.value);
-  const latestWeight = weightVals.length > 0 ? weightVals[weightVals.length - 1] : null;
+  const latestWeightEntry =
+    weightFiltered.length > 0 ? weightFiltered[weightFiltered.length - 1] : null;
+  const latestWeight = latestWeightEntry ? latestWeightEntry.value : null;
+  const parsedRefWeightDate = profile.referenceWeightDate
+    ? parseISO(profile.referenceWeightDate)
+    : null;
+  const refDateLabel =
+    parsedRefWeightDate && isValid(parsedRefWeightDate)
+      ? formatSwissDate(parsedRefWeightDate)
+      : null;
+  const daysSinceRef =
+    latestWeightEntry && parsedRefWeightDate && isValid(parsedRefWeightDate)
+      ? differenceInCalendarDays(
+          startOfDay(parseISO(latestWeightEntry.measuredAt)),
+          startOfDay(parsedRefWeightDate)
+        )
+      : null;
   const rapidGainDetected = weightFiltered.some(
     (w) => detectRapidWeightGain(w.value, w.measuredAt, weightFiltered, profile, w.id).hasRapidGain
   );
@@ -257,6 +275,8 @@ export function computeMedicalReportSummary(
         latestWeight !== null
           ? Number((latestWeight - profile.referenceWeightKg).toFixed(1))
           : null,
+      refDateLabel,
+      daysSinceRef,
       hasRapidGain: rapidGainDetected,
       alerts: weightFiltered.filter((w) => w.status !== 'green').length,
     },
@@ -345,7 +365,9 @@ export function downloadMedicalPdfA4(
     31.3
   );
   doc.text(
-    `Poids réf. : ~${profile.referenceWeightKg} kg • Gr. sanguin : ${profile.bloodType || 'Inconnu'}`,
+    `Poids réf. : ~${profile.referenceWeightKg} kg${
+      report.weightStats.refDateLabel ? ` (${report.weightStats.refDateLabel})` : ''
+    } • Gr. : ${profile.bloodType || 'Inconnu'}`,
     margin + 3,
     35.5
   );
@@ -405,13 +427,23 @@ export function downloadMedicalPdfA4(
       title: 'Poids (kg)',
       main:
         report.weightStats.latest !== null
-          ? `${report.weightStats.latest} kg (${report.weightStats.deltaRef! >= 0 ? '+' : ''}${report.weightStats.deltaRef} kg)`
+          ? `${report.weightStats.latest} kg (${report.weightStats.deltaRef! >= 0 ? '+' : ''}${
+              report.weightStats.deltaRef
+            }${
+              report.weightStats.daysSinceRef !== null && report.weightStats.daysSinceRef >= 0
+                ? ` / ${report.weightStats.daysSinceRef}j`
+                : ' kg'
+            })`
           : 'Aucune pesée',
       sub1:
         report.weightStats.min !== null
           ? `Min-Max: ${report.weightStats.min} – ${report.weightStats.max} kg`
           : `Réf: ${profile.referenceWeightKg} kg`,
-      sub2: report.weightStats.hasRapidGain ? '! Hausse rapide détectée' : `Réf: ~${profile.referenceWeightKg} kg`,
+      sub2: report.weightStats.hasRapidGain
+        ? '! Hausse rapide détectée'
+        : `Réf: ~${profile.referenceWeightKg} kg${
+            report.weightStats.refDateLabel ? ` (${report.weightStats.refDateLabel})` : ''
+          }`,
       alerts: report.weightStats.alerts,
     },
     {
@@ -791,7 +823,13 @@ function drawVectorWeightChart(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8);
   doc.setTextColor(15, 23, 42);
-  doc.text(`Poids (kg) — Réf. ~${profile.referenceWeightKg} kg`, x + 2.5, y + 4.8);
+  doc.text(
+    `Poids (kg) — Réf. ~${profile.referenceWeightKg} kg${
+      profile.referenceWeightDate ? ` (${formatSwissDate(profile.referenceWeightDate)})` : ''
+    }`,
+    x + 2.5,
+    y + 4.8
+  );
 
   const plotX = x + 9;
   const plotY = y + 7.5;
@@ -1047,6 +1085,9 @@ export function exportVitalsToExcel(
       Date_Naissance: formatSwissDate(profile.birthDate),
       Taille_cm: profile.heightCm,
       Poids_Reference_kg: profile.referenceWeightKg,
+      Date_Poids_Reference: profile.referenceWeightDate
+        ? formatSwissDate(profile.referenceWeightDate)
+        : 'Non renseignée',
       Groupe_Sanguin: profile.bloodType ?? 'Inconnu',
       Cible_Systolique: `${profile.thresholds.systolic.greenMin}-${profile.thresholds.systolic.greenMax} mmHg`,
       Cible_Diastolique: `${profile.thresholds.diastolic.greenMin}-${profile.thresholds.diastolic.greenMax} mmHg`,

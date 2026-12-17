@@ -47,6 +47,7 @@ export interface PatientProfile {
   gender?: 'F' | 'M' | 'Autre';
   heightCm: number; // 149 (< 150 cm)
   referenceWeightKg: number; // 51
+  referenceWeightDate?: string; // ISO "YYYY-MM-DD" — date d'établissement du poids de référence
   bloodType?: string; // "Inconnu" | "A+" | "A-" | "B+" | "B-" | "AB+" | "AB-" | "O+" | "O-"
   allergies: string[];
   conditions?: string[];

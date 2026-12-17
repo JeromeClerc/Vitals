@@ -25,6 +25,7 @@ import type {
 import {
   combineDateAndTimeToIso,
   formatSymptomsList,
+  formatSwissDate,
   formatSwissDateTime,
   GLUCOSE_CONTEXT_LABELS,
 } from '../../utils/formatters';
@@ -126,16 +127,20 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
           icon: Thermometer,
           iconColor: 'bg-amber-50 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400',
         };
-      case 'weight':
+      case 'weight': {
+        const refDateLabel = profile.referenceWeightDate
+          ? ` au ${formatSwissDate(profile.referenceWeightDate)}`
+          : '';
         return {
           title: 'Poids corporel',
           unit: 'kg' as VitalUnit,
           step: '0.1',
           placeholder: String(profile.referenceWeightKg),
-          targetLabel: `Poids de référence : ~${profile.referenceWeightKg} kg (±${profile.weightAlertRules.acceptableDeltaKg} kg • alerte +${profile.weightAlertRules.rapidGainKg} kg / ${profile.weightAlertRules.rapidGainDays}j)`,
+          targetLabel: `Poids de référence : ~${profile.referenceWeightKg} kg${refDateLabel} (±${profile.weightAlertRules.acceptableDeltaKg} kg • alerte +${profile.weightAlertRules.rapidGainKg} kg / ${profile.weightAlertRules.rapidGainDays}j)`,
           icon: Scale,
           iconColor: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400',
         };
+      }
     }
   }, [type, profile]);
 
@@ -535,6 +540,27 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
                           {weightTrend.daysSpan}j
                         </span>
                       )}
+
+                      {weightTrend &&
+                        weightTrend.daysSinceRef !== null &&
+                        weightTrend.daysSinceRef >= 0 && (
+                          <span className="rounded-md bg-white/85 px-2 py-0.5 text-[11px] font-medium tabular-nums text-slate-700 ring-1 ring-slate-200/80 dark:bg-slate-800 dark:text-slate-200 dark:ring-slate-700">
+                            {weightTrend.deltaFromRefKg >= 0 ? '+' : ''}
+                            {weightTrend.deltaFromRefKg} kg vs réf.
+                            {weightTrend.daysSinceRef > 0
+                              ? ` (${weightTrend.daysSinceRef}j)`
+                              : ' (jour réf.)'}
+                          </span>
+                        )}
+
+                      {weightTrend &&
+                        weightTrend.daysSinceRef !== null &&
+                        weightTrend.daysSinceRef < 0 &&
+                        profile.referenceWeightDate && (
+                          <span className="rounded-md bg-slate-100/90 px-2 py-0.5 text-[11px] text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                            Avant réf. du {formatSwissDate(profile.referenceWeightDate)}
+                          </span>
+                        )}
                     </div>
 
                     <div className="flex items-center gap-1.5">

@@ -38,6 +38,7 @@ function buildPatientContextSummary(profile: PatientProfile): string {
       age: age ? `${age} ans` : 'Née en 1953',
       tailleCm: profile.heightCm,
       poidsReferenceKg: profile.referenceWeightKg,
+      datePoidsReference: profile.referenceWeightDate ?? 'non renseignée',
       tabagisme: `${profile.smokingStatus ?? ''} (${profile.smokingNote ?? ''})`,
       activite: profile.activityLevel,
       antecedents: profile.conditions ?? [],

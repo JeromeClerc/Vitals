@@ -63,15 +63,20 @@ export const DEFAULT_GLUCOSE_THRESHOLDS_GL: ThresholdRange = {
  * petite insuffisance cardiaque, insuffisance rénale légère à modérée,
  * tension habituelle légèrement élevée et mauvaise tolérance aux baisses de tension.
  */
-export const createDefaultPatientProfile = (id = 'default-patient'): PatientProfile => ({
-  id,
-  firstName: 'Marie-Claire',
-  lastName: 'Rochat',
-  birthDate: '1953-02-24',
-  gender: 'F',
-  heightCm: 149,
-  referenceWeightKg: 51,
-  bloodType: 'Inconnu',
+export const createDefaultPatientProfile = (id = 'default-patient'): PatientProfile => {
+  const defaultRefDate = new Date();
+  defaultRefDate.setDate(defaultRefDate.getDate() - 14);
+
+  return {
+    id,
+    firstName: 'Marie-Claire',
+    lastName: 'Rochat',
+    birthDate: '1953-02-24',
+    gender: 'F',
+    heightCm: 149,
+    referenceWeightKg: 51,
+    referenceWeightDate: defaultRefDate.toISOString().slice(0, 10),
+    bloodType: 'Inconnu',
   allergies: ['Aucune allergie médicamenteuse documentée'],
   conditions: [
     'Léger diabète de type 2',
@@ -139,7 +144,8 @@ export const createDefaultPatientProfile = (id = 'default-patient'): PatientProf
     validatedBy: 'Valeurs initiales suggérées (à valider avec le médecin traitant)',
   },
   updatedAt: new Date().toISOString(),
-});
+  };
+};
 
 /**
  * Génère un jeu de données de démonstration réaliste sur 10 jours pour tester

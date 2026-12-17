@@ -399,6 +399,21 @@ export const PatientSettingsView: React.FC<PatientSettingsViewProps> = ({
               />
             </Field>
 
+            <Field label="Date du poids de référence">
+              <DatePicker
+                value={
+                  draft.referenceWeightDate ??
+                  new Date().toISOString().slice(0, 10)
+                }
+                onChange={(val) =>
+                  updateDraft((p) => ({
+                    ...p,
+                    referenceWeightDate: val,
+                  }))
+                }
+              />
+            </Field>
+
             <Field label="Groupe sanguin">
               <select
                 value={draft.bloodType ?? 'Inconnu'}

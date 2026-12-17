@@ -36,6 +36,7 @@ service cloud.firestore {
           && request.resource.data.referenceWeightKg is number
           && request.resource.data.referenceWeightKg >= 20
           && request.resource.data.referenceWeightKg <= 250
+          && (!('referenceWeightDate' in request.resource.data) || request.resource.data.referenceWeightDate is string)
           && request.resource.data.glucoseUnit in ['mmol/L', 'g/L'];
         allow delete: if false;
       }

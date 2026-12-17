@@ -2,6 +2,7 @@ import {
   differenceInCalendarDays,
   endOfDay,
   format,
+  isValid,
   isWithinInterval,
   parseISO,
   startOfDay,
@@ -25,6 +26,7 @@ import type {
 import {
   DAILY_STATUS_LABELS,
   formatSymptomsList,
+  formatSwissDate,
   formatSwissTime,
   GLUCOSE_CONTEXT_LABELS,
   QUICK_SYMPTOM_LABELS,
@@ -122,24 +124,54 @@ export interface WeightTrendAnalysis {
   gainKg: number;
   daysSpan: number;
   deltaFromRefKg: number;
+  referenceDate?: string;
+  daysSinceRef: number | null;
+  weeklyRateFromRefKg: number | null;
+  usedReferenceAsBaseline: boolean;
 }
 
 /**
  * Détecte une prise de poids rapide (+1 à +2 kg sur 2 à 3 jours, signe potentiel
- * de rétention hydrique cardio-rénale) ainsi que l'écart au poids de référence.
+ * de rétention hydrique cardio-rénale) et calcule l'évolution temporelle depuis
+ * le poids de référence daté (`referenceWeightKg` à `referenceWeightDate`).
  */
 export function detectRapidWeightGain(
   currentWeightKg: number,
   currentMeasuredAt: string,
   weightEntries: Pick<VitalEntry, 'id' | 'type' | 'value' | 'measuredAt'>[],
-  profile: Pick<PatientProfile, 'referenceWeightKg' | 'weightAlertRules'>,
+  profile: Pick<
+    PatientProfile,
+    'referenceWeightKg' | 'referenceWeightDate' | 'weightAlertRules'
+  >,
   excludeId?: string
 ): WeightTrendAnalysis {
   const currentDate = parseISO(currentMeasuredAt);
   const currentTs = currentDate.getTime();
   const maxWindowDays = Math.max(2, profile.weightAlertRules.rapidGainDays || 3);
 
-  const priorInWindow = weightEntries
+  const deltaFromRefKg = Number((currentWeightKg - profile.referenceWeightKg).toFixed(1));
+
+  let daysSinceRef: number | null = null;
+  let weeklyRateFromRefKg: number | null = null;
+  const parsedRefDate = profile.referenceWeightDate
+    ? parseISO(profile.referenceWeightDate)
+    : null;
+
+  if (parsedRefDate && isValid(parsedRefDate)) {
+    daysSinceRef = differenceInCalendarDays(
+      startOfDay(currentDate),
+      startOfDay(parsedRefDate)
+    );
+    if (daysSinceRef >= 1) {
+      weeklyRateFromRefKg = Number(((deltaFromRefKg / daysSinceRef) * 7).toFixed(2));
+    }
+  }
+
+  const candidatesInWindow: Array<{
+    value: number;
+    measuredAt: string;
+    isRefAnchor: boolean;
+  }> = weightEntries
     .filter((e) => {
       if (e.id === excludeId || e.type !== 'weight') return false;
       const d = parseISO(e.measuredAt);
@@ -148,25 +180,48 @@ export function detectRapidWeightGain(
       const diffDays = differenceInCalendarDays(currentDate, d);
       return diffDays >= 0 && diffDays <= maxWindowDays;
     })
-    .sort((a, b) => a.value - b.value);
+    .map((e) => ({ value: e.value, measuredAt: e.measuredAt, isRefAnchor: false }));
 
-  const deltaFromRefKg = Number((currentWeightKg - profile.referenceWeightKg).toFixed(1));
+  // Inclure le poids de référence daté comme point d'ancrage s'il se situe dans la fenêtre [0..maxWindowDays]
+  if (
+    profile.referenceWeightDate &&
+    parsedRefDate &&
+    isValid(parsedRefDate) &&
+    daysSinceRef !== null &&
+    daysSinceRef >= 0 &&
+    daysSinceRef <= maxWindowDays
+  ) {
+    candidatesInWindow.push({
+      value: profile.referenceWeightKg,
+      measuredAt: `${profile.referenceWeightDate}T00:00:00`,
+      isRefAnchor: true,
+    });
+  }
 
-  if (priorInWindow.length === 0) {
+  candidatesInWindow.sort((a, b) => a.value - b.value);
+
+  if (candidatesInWindow.length === 0) {
     return {
       hasRapidGain: false,
       isCriticalGain: false,
       gainKg: 0,
       daysSpan: 0,
       deltaFromRefKg,
+      referenceDate: profile.referenceWeightDate,
+      daysSinceRef,
+      weeklyRateFromRefKg,
+      usedReferenceAsBaseline: false,
     };
   }
 
-  const lowestRecent = priorInWindow[0];
+  const lowestRecent = candidatesInWindow[0];
   const gainKg = Number((currentWeightKg - lowestRecent.value).toFixed(1));
   const daysSpan = Math.max(
     1,
-    differenceInCalendarDays(currentDate, parseISO(lowestRecent.measuredAt))
+    differenceInCalendarDays(
+      startOfDay(currentDate),
+      startOfDay(parseISO(lowestRecent.measuredAt))
+    )
   );
 
   const orangeGainThreshold = Math.min(1.0, profile.weightAlertRules.rapidGainKg);
@@ -178,6 +233,10 @@ export function detectRapidWeightGain(
     gainKg: Math.max(0, gainKg),
     daysSpan,
     deltaFromRefKg,
+    referenceDate: profile.referenceWeightDate,
+    daysSinceRef,
+    weeklyRateFromRefKg,
+    usedReferenceAsBaseline: lowestRecent.isRefAnchor,
   };
 }
 
@@ -372,26 +431,49 @@ export function evaluateVitalEntry(
         profile,
         input.id
       );
-      const absDelta = Math.abs(trend.deltaFromRefKg);
+      const isBeforeRefDate = trend.daysSinceRef !== null && trend.daysSinceRef < 0;
+      const effectiveAbsDelta = isBeforeRefDate ? 0 : Math.abs(trend.deltaFromRefKg);
       const acceptable = profile.weightAlertRules.acceptableDeltaKg;
 
-      if (trend.isCriticalGain || absDelta > acceptable * 2.5) {
+      if (trend.isCriticalGain || effectiveAbsDelta > acceptable * 2.5) {
         status = 'red';
-      } else if (trend.hasRapidGain || absDelta > acceptable) {
+      } else if (trend.hasRapidGain || effectiveAbsDelta > acceptable) {
         status = 'orange';
       } else {
         status = 'green';
       }
 
+      const refDateText = profile.referenceWeightDate
+        ? ` du ${formatSwissDate(profile.referenceWeightDate)}`
+        : '';
+      const elapsedText =
+        trend.daysSinceRef !== null && trend.daysSinceRef > 0
+          ? ` en ${trend.daysSinceRef} j`
+          : '';
+      const rateText =
+        trend.weeklyRateFromRefKg !== null &&
+        trend.daysSinceRef !== null &&
+        trend.daysSinceRef >= 4 &&
+        Math.abs(trend.weeklyRateFromRefKg) >= 0.1
+          ? ` (${trend.weeklyRateFromRefKg > 0 ? '+' : ''}${trend.weeklyRateFromRefKg} kg/sem.)`
+          : '';
+
       if (trend.isCriticalGain) {
-        aiNote = `Prise rapide de +${trend.gainKg} kg en ${trend.daysSpan} j (seuil d'alerte +${profile.weightAlertRules.rapidGainKg} kg) : surveiller une éventuelle rétention hydrique et informer le médecin/CMS.`;
+        aiNote = `Prise rapide de +${trend.gainKg} kg en ${trend.daysSpan} j${
+          trend.usedReferenceAsBaseline ? ` depuis le poids de référence${refDateText}` : ''
+        } (seuil d'alerte +${profile.weightAlertRules.rapidGainKg} kg) : surveiller une éventuelle rétention hydrique et informer le médecin/CMS.`;
       } else if (trend.hasRapidGain) {
-        aiNote = `Hausse de +${trend.gainKg} kg sur ${trend.daysSpan} j : surveiller le poids demain matin à jeun et d'éventuels œdèmes ou essoufflements.`;
-      } else if (absDelta > acceptable) {
+        aiNote = `Hausse de +${trend.gainKg} kg sur ${trend.daysSpan} j${
+          trend.usedReferenceAsBaseline ? ` depuis le poids de référence${refDateText}` : ''
+        } : surveiller le poids demain matin à jeun et d'éventuels œdèmes ou essoufflements.`;
+      } else if (isBeforeRefDate) {
+        aiNote = `Pesée antérieure à la date du poids de référence actuel (${profile.referenceWeightKg} kg${refDateText}).`;
+      } else if (effectiveAbsDelta > acceptable) {
         const sign = trend.deltaFromRefKg > 0 ? '+' : '';
-        aiNote = `Écart de ${sign}${trend.deltaFromRefKg} kg par rapport au poids de référence (${profile.referenceWeightKg} kg).`;
+        aiNote = `Écart de ${sign}${trend.deltaFromRefKg} kg${elapsedText} par rapport au poids de référence (${profile.referenceWeightKg} kg${refDateText})${rateText}.`;
       } else {
-        aiNote = `Poids stable autour de la valeur de référence (${profile.referenceWeightKg} kg).`;
+        const sign = trend.deltaFromRefKg > 0 ? '+' : '';
+        aiNote = `Poids stable (${sign}${trend.deltaFromRefKg} kg${elapsedText}) autour de la valeur de référence (${profile.referenceWeightKg} kg${refDateText}).`;
       }
       break;
     }
@@ -583,17 +665,28 @@ export function buildDailyHealthOverviews(
       }
 
       if (v.type === 'weight') {
-        // Fenêtre de 7 jours pour le poids en plus de la règle de hausse rapide 2-3j
+        // Fenêtre de 7 jours pour le poids (incluant le poids de référence daté s'il tombe dans ces 7 jours)
         const rapid = detectRapidWeightGain(v.value, v.measuredAt, weightEntries, profile, v.id);
-        const sevenDaysPrior = weightEntries.filter((w) => {
-          const d = parseISO(w.measuredAt);
-          const diff = differenceInCalendarDays(dayEnd, d);
-          return w.id !== v.id && diff > 0 && diff <= 7;
-        });
+        const sevenDaysPriorValues = weightEntries
+          .filter((w) => {
+            const d = parseISO(w.measuredAt);
+            const diff = differenceInCalendarDays(dayEnd, d);
+            return w.id !== v.id && diff > 0 && diff <= 7;
+          })
+          .map((w) => w.value);
+
+        if (profile.referenceWeightDate) {
+          const refD = parseISO(profile.referenceWeightDate);
+          if (isValid(refD)) {
+            const diffRef = differenceInCalendarDays(dayEnd, startOfDay(refD));
+            if (diffRef >= 0 && diffRef <= 7) {
+              sevenDaysPriorValues.push(profile.referenceWeightKg);
+            }
+          }
+        }
+
         const min7d =
-          sevenDaysPrior.length > 0
-            ? Math.min(...sevenDaysPrior.map((w) => w.value))
-            : null;
+          sevenDaysPriorValues.length > 0 ? Math.min(...sevenDaysPriorValues) : null;
         const gain7d = min7d !== null ? Number((v.value - min7d).toFixed(1)) : 0;
 
         if (rapid.isCriticalGain) {

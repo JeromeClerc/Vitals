@@ -21,6 +21,8 @@ import {
 } from '../../services/evaluationEngine';
 import type {
   BloodPressureEntry,
+  HeartRateEntry,
+  HeartRateSource,
   PatientProfile,
   PeriodFilter,
   PeriodPreset,
@@ -30,6 +32,7 @@ import {
   formatShortDayMonth,
   formatSwissDate,
   formatSwissDateTime,
+  HEART_RATE_SOURCE_LABELS,
 } from '../../utils/formatters';
 import { DatePicker } from '../common/DatePicker';
 
@@ -37,6 +40,7 @@ interface StatsDashboardProps {
   profile: PatientProfile;
   bpEntries: BloodPressureEntry[];
   vitalEntries: VitalEntry[];
+  heartRates: HeartRateEntry[];
   periodFilter: PeriodFilter;
   onChangePeriod: (next: PeriodFilter) => void;
   onOpenPdfModal: () => void;
@@ -53,10 +57,23 @@ const PERIOD_PRESETS: Array<{ id: PeriodPreset; label: string }> = [
   { id: 'custom', label: 'Personnalisée' },
 ];
 
+interface UnifiedBpPulsePoint {
+  id: string;
+  ts: number;
+  label: string;
+  fullDate: string;
+  systolic: number | null;
+  diastolic: number | null;
+  heartRate: number | null;
+  hrSource?: HeartRateSource;
+  hrSourceLabel?: string;
+}
+
 export const StatsDashboard: React.FC<StatsDashboardProps> = ({
   profile,
   bpEntries,
   vitalEntries,
+  heartRates,
   periodFilter,
   onChangePeriod,
   onOpenPdfModal,
@@ -79,26 +96,72 @@ export const StatsDashboard: React.FC<StatsDashboardProps> = ({
     [vitalEntries, periodFilter]
   );
 
+  const hrFiltered = useMemo(
+    () =>
+      filterByPeriod(heartRates, periodFilter).sort(
+        (a, b) => parseISO(a.measuredAt).getTime() - parseISO(b.measuredAt).getTime()
+      ),
+    [heartRates, periodFilter]
+  );
+
   const bounds = useMemo(() => {
     const allTs = [
       ...bpEntries.map((b) => b.measuredAt),
       ...vitalEntries.map((v) => v.measuredAt),
+      ...heartRates.map((h) => h.measuredAt),
     ];
     return resolvePeriodBounds(periodFilter, allTs);
-  }, [bpEntries, vitalEntries, periodFilter]);
+  }, [bpEntries, vitalEntries, heartRates, periodFilter]);
 
-  const bpChartData = useMemo(
-    () =>
-      bpFiltered.map((b) => ({
+  // Courbe unifiée Tension + Pouls (alimentée par `bloodPressureEntries` + série unifiée `heart_rate`)
+  const bpChartData: UnifiedBpPulsePoint[] = useMemo(() => {
+    const hrByLinkedBpId = new Map<string, HeartRateEntry>();
+    const standaloneOrSpo2Hr: HeartRateEntry[] = [];
+
+    const bpIds = new Set(bpFiltered.map((b) => b.id));
+    for (const hr of hrFiltered) {
+      if (hr.linkedRecordId && bpIds.has(hr.linkedRecordId)) {
+        hrByLinkedBpId.set(hr.linkedRecordId, hr);
+      } else {
+        standaloneOrSpo2Hr.push(hr);
+      }
+    }
+
+    const points: UnifiedBpPulsePoint[] = bpFiltered.map((b) => {
+      const linkedHr = hrByLinkedBpId.get(b.id);
+      const bpm = linkedHr ? linkedHr.value : typeof b.heartRate === 'number' ? b.heartRate : null;
+      const src: HeartRateSource | undefined =
+        bpm !== null ? (linkedHr?.source ?? 'blood_pressure') : undefined;
+
+      return {
         id: b.id,
+        ts: parseISO(b.measuredAt).getTime(),
         label: formatShortDayMonth(b.measuredAt),
         fullDate: formatSwissDateTime(b.measuredAt),
         systolic: b.systolic,
         diastolic: b.diastolic,
-        heartRate: typeof b.heartRate === 'number' ? b.heartRate : null,
-      })),
-    [bpFiltered]
-  );
+        heartRate: bpm,
+        hrSource: src,
+        hrSourceLabel: src ? HEART_RATE_SOURCE_LABELS[src] : undefined,
+      };
+    });
+
+    for (const hr of standaloneOrSpo2Hr) {
+      points.push({
+        id: hr.id,
+        ts: parseISO(hr.measuredAt).getTime(),
+        label: formatShortDayMonth(hr.measuredAt),
+        fullDate: formatSwissDateTime(hr.measuredAt),
+        systolic: null,
+        diastolic: null,
+        heartRate: hr.value,
+        hrSource: hr.source,
+        hrSourceLabel: HEART_RATE_SOURCE_LABELS[hr.source],
+      });
+    }
+
+    return points.sort((a, b) => a.ts - b.ts);
+  }, [bpFiltered, hrFiltered]);
 
   const weightEntries = useMemo(
     () => vitalsFiltered.filter((v) => v.type === 'weight'),
@@ -177,14 +240,24 @@ export const StatsDashboard: React.FC<StatsDashboardProps> = ({
   const spo2TempData = useMemo(() => {
     const spo2 = vitalsFiltered.filter((v) => v.type === 'spo2');
     const temp = vitalsFiltered.filter((v) => v.type === 'temperature');
+    const hrByLinkedSpo2 = new Map<string, HeartRateEntry>();
+    for (const h of hrFiltered) {
+      if (h.linkedRecordId) hrByLinkedSpo2.set(h.linkedRecordId, h);
+    }
+
     const combined = [
-      ...spo2.map((s) => ({
-        ts: parseISO(s.measuredAt).getTime(),
-        label: formatShortDayMonth(s.measuredAt),
-        fullDate: formatSwissDateTime(s.measuredAt),
-        spo2: s.value as number | null,
-        temperature: null as number | null,
-      })),
+      ...spo2.map((s) => {
+        const linked = hrByLinkedSpo2.get(s.id);
+        return {
+          ts: parseISO(s.measuredAt).getTime(),
+          label: formatShortDayMonth(s.measuredAt),
+          fullDate: linked
+            ? `${formatSwissDateTime(s.measuredAt)} (Pouls oxymètre : ${linked.value} BPM)`
+            : formatSwissDateTime(s.measuredAt),
+          spo2: s.value as number | null,
+          temperature: null as number | null,
+        };
+      }),
       ...temp.map((t) => ({
         ts: parseISO(t.measuredAt).getTime(),
         label: formatShortDayMonth(t.measuredAt),
@@ -194,7 +267,7 @@ export const StatsDashboard: React.FC<StatsDashboardProps> = ({
       })),
     ].sort((a, b) => a.ts - b.ts);
     return combined;
-  }, [vitalsFiltered]);
+  }, [vitalsFiltered, hrFiltered]);
 
   const rapidWeightWarning = weightChartData.some((w) => w.rapidGain);
 
@@ -232,7 +305,6 @@ export const StatsDashboard: React.FC<StatsDashboardProps> = ({
             })}
           </div>
 
-          {/* Boutons directs d'export de la période active */}
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
@@ -278,17 +350,17 @@ export const StatsDashboard: React.FC<StatsDashboardProps> = ({
         <p className="text-[11px] text-slate-500 dark:text-slate-400">
           Plage active : du <strong>{formatSwissDate(bounds.start)}</strong> au{' '}
           <strong>{formatSwissDate(bounds.end)}</strong> ({bpFiltered.length} tension(s),{' '}
-          {vitalsFiltered.length} autre(s) constante(s))
+          {hrFiltered.length} pouls unifié(s), {vitalsFiltered.length} autre(s) constante(s))
         </p>
       </div>
 
-      {/* 1. GRAPHIQUE PRIORITAIRE : Tension (SYS / DIA) + Pouls avec zone verte de confort */}
+      {/* 1. GRAPHIQUE PRIORITAIRE : Tension (SYS / DIA) + Pouls unifié (Tensiomètre + Oxymètre) */}
       <ChartCard
-        title="1. Tension artérielle (SYS / DIA) & Pouls"
-        subtitle={`Zone de confort systolique teintée en vert (${profile.thresholds.systolic.greenMin}–${profile.thresholds.systolic.greenMax} mmHg)`}
+        title="1. Tension artérielle (SYS / DIA) & Pouls unifié (BPM)"
+        subtitle={`Zone confort SYS en vert (${profile.thresholds.systolic.greenMin}–${profile.thresholds.systolic.greenMax} mmHg) • Courbe BPM issue du Tensiomètre et de l’Oxymètre`}
       >
         {bpChartData.length === 0 ? (
-          <EmptyChart label="Aucune mesure de tension sur cette période." />
+          <EmptyChart label="Aucune mesure de tension ni de fréquence cardiaque sur cette période." />
         ) : (
           <div className="h-60 w-full">
             <ResponsiveContainer width="100%" height="100%">
@@ -296,14 +368,7 @@ export const StatsDashboard: React.FC<StatsDashboardProps> = ({
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                 <XAxis dataKey="label" tick={{ fontSize: 11 }} />
                 <YAxis domain={['auto', 'auto']} tick={{ fontSize: 11 }} />
-                <Tooltip
-                  contentStyle={{
-                    borderRadius: '10px',
-                    fontSize: '12px',
-                    borderColor: '#cbd5e1',
-                  }}
-                  labelFormatter={(_, payload) => payload?.[0]?.payload?.fullDate ?? ''}
-                />
+                <Tooltip content={<UnifiedBpPulseTooltip />} />
                 <Legend wrapperStyle={{ fontSize: '11px' }} />
                 <ReferenceArea
                   y1={profile.thresholds.systolic.greenMin}
@@ -319,6 +384,7 @@ export const StatsDashboard: React.FC<StatsDashboardProps> = ({
                 />
                 <Line
                   type="monotone"
+                  connectNulls
                   dataKey="systolic"
                   name="Systolique (mmHg)"
                   stroke="#0284c7"
@@ -328,6 +394,7 @@ export const StatsDashboard: React.FC<StatsDashboardProps> = ({
                 />
                 <Line
                   type="monotone"
+                  connectNulls
                   dataKey="diastolic"
                   name="Diastolique (mmHg)"
                   stroke="#0f766e"
@@ -338,11 +405,44 @@ export const StatsDashboard: React.FC<StatsDashboardProps> = ({
                   type="monotone"
                   connectNulls
                   dataKey="heartRate"
-                  name="Pouls (BPM)"
+                  name="Pouls unifié (BPM)"
                   stroke="#7c3aed"
-                  strokeWidth={1.7}
+                  strokeWidth={1.8}
                   strokeDasharray="4 3"
-                  dot={{ r: 2.5 }}
+                  dot={(props) => {
+                    const { cx, cy, payload } = props;
+                    if (
+                      typeof cx !== 'number' ||
+                      typeof cy !== 'number' ||
+                      payload?.heartRate === null ||
+                      payload?.heartRate === undefined
+                    ) {
+                      return <g key={props.key} />;
+                    }
+                    // Distinguer subtilement l'Oxymètre (anneau turquoise/violet) du Tensiomètre (point plein violet)
+                    if (payload.hrSource === 'spo2') {
+                      return (
+                        <circle
+                          key={`hr-${payload.id}`}
+                          cx={cx}
+                          cy={cy}
+                          r={3.5}
+                          fill="#ffffff"
+                          stroke="#7c3aed"
+                          strokeWidth={2}
+                        />
+                      );
+                    }
+                    return (
+                      <circle
+                        key={`hr-${payload.id}`}
+                        cx={cx}
+                        cy={cy}
+                        r={3}
+                        fill="#7c3aed"
+                      />
+                    );
+                  }}
                 />
               </ComposedChart>
             </ResponsiveContainer>
@@ -565,6 +665,39 @@ export const StatsDashboard: React.FC<StatsDashboardProps> = ({
           </div>
         )}
       </ChartCard>
+    </div>
+  );
+};
+
+/**
+ * Infobulle personnalisée Recharts indiquant explicitement la provenance du Pouls
+ * (« Tensiomètre », « Oxymètre » ou « Manuel »).
+ */
+const UnifiedBpPulseTooltip: React.FC<{
+  active?: boolean;
+  payload?: Array<{ payload: UnifiedBpPulsePoint }>;
+}> = ({ active, payload }) => {
+  if (!active || !payload || payload.length === 0) return null;
+  const pt = payload[0].payload;
+
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs shadow-lg dark:border-slate-700 dark:bg-slate-900">
+      <p className="mb-1 font-bold text-slate-900 dark:text-white">{pt.fullDate}</p>
+      {pt.systolic !== null && pt.diastolic !== null && (
+        <p className="text-sky-700 dark:text-sky-300">
+          Tension : <strong>{pt.systolic}/{pt.diastolic} mmHg</strong>
+        </p>
+      )}
+      {pt.heartRate !== null && (
+        <p className="text-violet-700 dark:text-violet-300">
+          Pouls : <strong>{pt.heartRate} BPM</strong>
+          {pt.hrSourceLabel ? (
+            <span className="ml-1.5 rounded bg-violet-50 px-1.5 py-0.5 text-[10px] font-semibold text-violet-800 dark:bg-violet-950 dark:text-violet-200">
+              {pt.hrSourceLabel}
+            </span>
+          ) : null}
+        </p>
+      )}
     </div>
   );
 };

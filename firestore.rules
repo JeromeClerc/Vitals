@@ -16,6 +16,10 @@ service cloud.firestore {
       return status in ['green', 'orange', 'red'];
     }
 
+    function isValidOptionalSymptomSource(data) {
+      return !('symptomSource' in data) || data.symptomSource in ['bp', 'glucose', 'spo2', 'temperature', 'weight'];
+    }
+
     // Dossier privé de chaque compte familial / utilisateur
     match /users/{userId} {
       allow read, write: if false;
@@ -58,6 +62,7 @@ service cloud.firestore {
             && request.resource.data.heartRate >= 20
             && request.resource.data.heartRate <= 250
           ))
+          && isValidOptionalSymptomSource(request.resource.data)
           && isValidStatus(request.resource.data.globalStatus);
         allow delete: if isOwner(userId);
       }
@@ -71,6 +76,23 @@ service cloud.firestore {
           && request.resource.data.measuredAt is string
           && request.resource.data.value is number
           && request.resource.data.unit in ['kg', 'mmol/L', 'g/L', '%', '°C']
+          && isValidOptionalSymptomSource(request.resource.data)
+          && isValidStatus(request.resource.data.status);
+        allow delete: if isOwner(userId);
+      }
+
+      // 4. Série temporelle unifiée de fréquence cardiaque (BPM)
+      match /heart_rate/{entryId} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && (!('id' in request.resource.data) || request.resource.data.id == entryId)
+          && request.resource.data.measuredAt is string
+          && request.resource.data.value is number
+          && request.resource.data.value >= 20
+          && request.resource.data.value <= 250
+          && request.resource.data.source in ['blood_pressure', 'spo2', 'manual']
+          && (request.resource.data.linkedRecordId == null || request.resource.data.linkedRecordId is string)
+          && isValidOptionalSymptomSource(request.resource.data)
           && isValidStatus(request.resource.data.status);
         allow delete: if isOwner(userId);
       }

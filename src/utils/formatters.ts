@@ -12,6 +12,7 @@ import type {
   BloodPressureContext,
   CustomSymptomItem,
   DailyStatusLevel,
+  HeartRateSource,
   QuickSymptom,
   StatusLevel,
   VitalType,
@@ -121,6 +122,12 @@ export const VITAL_TYPE_LABELS: Record<VitalType, string> = {
   spo2: 'SpO2',
   temperature: 'Température',
   weight: 'Poids',
+};
+
+export const HEART_RATE_SOURCE_LABELS: Record<HeartRateSource, string> = {
+  blood_pressure: 'Tensiomètre',
+  spo2: 'Oxymètre',
+  manual: 'Manuel',
 };
 
 export const STATUS_LABELS: Record<StatusLevel, string> = {

@@ -17,7 +17,7 @@ Application SaaS web et mobile responsive (**React + TypeScript + Tailwind CSS +
   - **Fiche médicale PDF A4 (1 page stricte)** avec graphiques vectoriels nets, 5 mini-cartes KPI et tableau des épisodes notables.
   - **Export Excel (`.xlsx`) et CSV (`.csv`)** horodaté.
 - **Interface adaptative** :
-  - Smartphone (`< 768px`) : barre de navigation fixe en bas à 5 onglets, sans footer.
+  - Smartphone (`< 768px`) : barre de navigation fixe en bas (Tension, SpO2, Glycémie, Température, Poids) et bouton surélevé « Accueil » ouvrant le Dashboard (Semainier, État général, Statistiques) navigable par swipe, sans footer.
   - Tablette & Desktop (`>= 768px`) : écran divisé `50% / 50%` (Saisie à gauche, Synthèse & Statistiques en temps réel à droite) + footer discret.
   - Thème Clair lumineux et Mode Sombre persisté dans `localStorage`.
 

@@ -79,6 +79,17 @@ export function validateAllThresholds(
 }
 
 /**
+ * Valide un pouls optionnel (BPM) saisi depuis le module Tension, SpO2 ou Manuel.
+ */
+export function validateHeartRateInput(heartRate?: number | null): string | null {
+  if (heartRate === undefined || heartRate === null) return null;
+  if (!Number.isFinite(heartRate) || heartRate < 25 || heartRate > 240) {
+    return 'Lorsqu’il est renseigné, le pouls doit être compris entre 25 et 240 BPM.';
+  }
+  return null;
+}
+
+/**
  * Valide les bornes physiologiques de saisie pour éviter les erreurs de frappe manifestes.
  * Seules les pressions systolique et diastolique sont obligatoires ; le pouls (BPM) est optionnel.
  */
@@ -96,12 +107,7 @@ export function validateBloodPressureInput(
   if (diastolic >= systolic) {
     return 'La pression diastolique doit être inférieure à la pression systolique.';
   }
-  if (heartRate !== undefined && heartRate !== null) {
-    if (!Number.isFinite(heartRate) || heartRate < 25 || heartRate > 240) {
-      return 'Lorsqu’il est renseigné, le pouls doit être compris entre 25 et 240 BPM.';
-    }
-  }
-  return null;
+  return validateHeartRateInput(heartRate);
 }
 
 export function validateVitalInput(

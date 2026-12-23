@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
-import { BarChart3, Loader2, Scale, Thermometer } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { AuthScreen } from './components/auth/AuthScreen';
-import { MedicalDisclaimerBanner } from './components/common/MedicalDisclaimerBanner';
+import { DismissibleDisclaimer } from './components/common/DismissibleDisclaimer';
+import { MobileDashboard } from './components/dashboard/MobileDashboard';
+import { WeeklyPlannerView } from './components/dashboard/WeeklyPlannerView';
 import { PdfExportModal } from './components/export/PdfExportModal';
 import { DesktopSplitLayout } from './components/layout/DesktopSplitLayout';
 import { Footer } from './components/layout/Footer';
@@ -18,8 +20,8 @@ import { useTheme } from './hooks/useTheme';
 import { useVitals } from './hooks/useVitals';
 import { exportVitalsToCsv, exportVitalsToExcel } from './services/exportService';
 import type {
+  MobileDashboardSlide,
   MobileNavTab,
-  MoreSubTab,
   PatientProfile,
   PeriodFilter,
   RightPanelTab,
@@ -49,6 +51,8 @@ export const App: React.FC = () => {
   const {
     bpEntries,
     vitalEntries,
+    heartRates,
+    getLinkedHeartRate,
     dailyOverviews,
     aiAnalyzingId,
     addBloodPressure,
@@ -64,8 +68,8 @@ export const App: React.FC = () => {
   // États de navigation Desktop (>= 768px) & Mobile (< 768px)
   const [desktopLeftTab, setDesktopLeftTab] = useState<VitalModuleTab>('bp');
   const [desktopRightTab, setDesktopRightTab] = useState<RightPanelTab>('overview');
-  const [mobileTab, setMobileTab] = useState<MobileNavTab>('overview');
-  const [moreSubTab, setMoreSubTab] = useState<MoreSubTab>('temperature');
+  const [mobileTab, setMobileTab] = useState<MobileNavTab>('home');
+  const [dashboardSlide, setDashboardSlide] = useState<MobileDashboardSlide>('overview');
 
   // Vues modales / écrans secondaires
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -103,12 +107,31 @@ export const App: React.FC = () => {
     await syncThresholdRecalculation(updated);
   };
 
+  const handleCreateCustomSymptom = async (
+    label: string,
+    _sourceModule: VitalModuleTab
+  ): Promise<string | undefined> => {
+    const clean = label.trim();
+    if (!clean) return undefined;
+    const existing = profile.customSymptoms.find(
+      (item) => item.label.toLowerCase() === clean.toLowerCase()
+    );
+    if (existing) return existing.id;
+
+    const newId = `cs-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    await updateProfile({
+      ...profile,
+      customSymptoms: [...profile.customSymptoms, { id: newId, label: clean }],
+    });
+    return newId;
+  };
+
   const handleExportExcel = () => {
-    exportVitalsToExcel(profile, bpEntries, vitalEntries, periodFilter);
+    exportVitalsToExcel(profile, bpEntries, vitalEntries, periodFilter, heartRates);
   };
 
   const handleExportCsv = () => {
-    exportVitalsToCsv(profile, bpEntries, vitalEntries, periodFilter);
+    exportVitalsToCsv(profile, bpEntries, vitalEntries, periodFilter, heartRates);
   };
 
   const renderVitalModule = (module: VitalModuleTab) => {
@@ -118,9 +141,11 @@ export const App: React.FC = () => {
           profile={profile}
           entries={bpEntries}
           aiAnalyzingId={aiAnalyzingId}
+          getLinkedHeartRate={getLinkedHeartRate}
           onAdd={addBloodPressure}
           onUpdate={updateBloodPressure}
           onDelete={deleteBloodPressure}
+          onCreateCustomSymptom={handleCreateCustomSymptom}
         />
       );
     }
@@ -130,9 +155,11 @@ export const App: React.FC = () => {
         profile={profile}
         allVitalEntries={vitalEntries}
         aiAnalyzingId={aiAnalyzingId}
+        getLinkedHeartRate={getLinkedHeartRate}
         onAdd={addVital}
         onUpdate={updateVital}
         onDelete={deleteVital}
+        onCreateCustomSymptom={handleCreateCustomSymptom}
       />
     );
   };
@@ -142,6 +169,8 @@ export const App: React.FC = () => {
       overviews={dailyOverviews}
       bpEntries={bpEntries}
       vitalEntries={vitalEntries}
+      heartRates={heartRates}
+      getLinkedHeartRate={getLinkedHeartRate}
       profile={profile}
       onLoadSampleData={loadSampleData}
     />
@@ -152,6 +181,7 @@ export const App: React.FC = () => {
       profile={profile}
       bpEntries={bpEntries}
       vitalEntries={vitalEntries}
+      heartRates={heartRates}
       periodFilter={periodFilter}
       onChangePeriod={setPeriodFilter}
       onOpenPdfModal={() => setIsPdfModalOpen(true)}
@@ -198,89 +228,36 @@ export const App: React.FC = () => {
           />
 
           {/* VUE SMARTPHONE (< 768px) : Contenu plein écran + Barre fixe en bas (sans footer) */}
-          <main className="flex-1 px-3 py-3.5 pb-24 md:hidden">
-            <div className="mb-3">
-              <MedicalDisclaimerBanner compact />
-            </div>
+          <main className="flex-1 px-3 py-3.5 pb-[calc(7.5rem+env(safe-area-inset-bottom))] md:hidden">
+            <DismissibleDisclaimer key={user.uid} uid={user.uid} />
 
-            {mobileTab === 'overview' && (
-              <div className="rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-                {renderOverview()}
-              </div>
-            )}
-
-            {mobileTab === 'bp' && (
-              <div className="rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-                {renderVitalModule('bp')}
-              </div>
-            )}
-
-            {mobileTab === 'glucose' && (
-              <div className="rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-                {renderVitalModule('glucose')}
-              </div>
-            )}
-
-            {mobileTab === 'spo2' && (
-              <div className="rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-                {renderVitalModule('spo2')}
-              </div>
-            )}
-
-            {mobileTab === 'more' && (
-              <div className="space-y-3">
-                {/* Regroupement clair : Température, Poids et Statistiques */}
-                <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-                  <button
-                    type="button"
-                    onClick={() => setMoreSubTab('temperature')}
-                    className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition ${
-                      moreSubTab === 'temperature'
-                        ? 'bg-sky-600 text-white shadow-sm'
-                        : 'text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    <Thermometer className="h-3.5 w-3.5" />
-                    <span>Température</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setMoreSubTab('weight')}
-                    className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition ${
-                      moreSubTab === 'weight'
-                        ? 'bg-sky-600 text-white shadow-sm'
-                        : 'text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    <Scale className="h-3.5 w-3.5" />
-                    <span>Poids</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setMoreSubTab('stats')}
-                    className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-semibold transition ${
-                      moreSubTab === 'stats'
-                        ? 'bg-sky-600 text-white shadow-sm'
-                        : 'text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    <BarChart3 className="h-3.5 w-3.5" />
-                    <span>Statistiques</span>
-                  </button>
-                </div>
-
-                <div className="rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-                  {moreSubTab === 'temperature' && renderVitalModule('temperature')}
-                  {moreSubTab === 'weight' && renderVitalModule('weight')}
-                  {moreSubTab === 'stats' && renderStats()}
-                </div>
+            {mobileTab === 'home' ? (
+              <MobileDashboard
+                activeSlide={dashboardSlide}
+                onSelectSlide={setDashboardSlide}
+                slides={{
+                  overview: renderOverview(),
+                  stats: renderStats(),
+                  weekly: <WeeklyPlannerView />,
+                }}
+              />
+            ) : (
+              <div
+                key={mobileTab}
+                className="rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900"
+              >
+                {renderVitalModule(mobileTab)}
               </div>
             )}
           </main>
 
-          <MobileBottomNav activeTab={mobileTab} onSelectTab={setMobileTab} />
+          <MobileBottomNav
+            activeTab={mobileTab}
+            onSelectTab={(tab) => {
+              setMobileTab(tab);
+              window.scrollTo({ top: 0 });
+            }}
+          />
           <Footer />
         </>
       )}
@@ -290,6 +267,7 @@ export const App: React.FC = () => {
           profile={profile}
           bpEntries={bpEntries}
           vitalEntries={vitalEntries}
+          heartRates={heartRates}
           periodFilter={periodFilter}
           onChangePeriod={setPeriodFilter}
           onClose={() => setIsPdfModalOpen(false)}

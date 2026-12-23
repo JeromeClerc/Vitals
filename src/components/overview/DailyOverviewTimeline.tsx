@@ -10,6 +10,10 @@ import {
   Sparkles,
 } from 'lucide-react';
 import {
+  evaluateHeartRateField,
+  evaluateThreshold,
+} from '../../services/evaluationEngine';
+import {
   enrichDailySummaryWithGemini,
   isGeminiConfigured,
 } from '../../services/geminiService';
@@ -17,6 +21,7 @@ import type {
   BloodPressureEntry,
   DailyHealthOverview,
   DailyStatusLevel,
+  HeartRateEntry,
   PatientProfile,
   VitalEntry,
 } from '../../types';
@@ -26,6 +31,7 @@ import {
   formatSwissTime,
   formatTimelineDayLabel,
   GLUCOSE_CONTEXT_LABELS,
+  HEART_RATE_SOURCE_LABELS,
   VITAL_TYPE_LABELS,
 } from '../../utils/formatters';
 import { DailyStatusBadge, StatusBadge } from '../common/StatusBadge';
@@ -35,6 +41,8 @@ interface DailyOverviewTimelineProps {
   overviews: DailyHealthOverview[];
   bpEntries: BloodPressureEntry[];
   vitalEntries: VitalEntry[];
+  heartRates: HeartRateEntry[];
+  getLinkedHeartRate?: (recordId: string) => HeartRateEntry | undefined;
   profile: PatientProfile;
   onLoadSampleData?: () => Promise<void>;
 }
@@ -53,6 +61,8 @@ export const DailyOverviewTimeline: React.FC<DailyOverviewTimelineProps> = ({
   overviews,
   bpEntries,
   vitalEntries,
+  heartRates,
+  getLinkedHeartRate,
   profile,
   onLoadSampleData,
 }) => {
@@ -77,7 +87,16 @@ export const DailyOverviewTimeline: React.FC<DailyOverviewTimelineProps> = ({
       const dayVitals = vitalEntries.filter(
         (v) => format(parseISO(v.measuredAt), 'yyyy-MM-dd') === overview.date
       );
-      const text = await enrichDailySummaryWithGemini(overview, dayBp, dayVitals, profile);
+      const dayHr = heartRates.filter(
+        (h) => format(parseISO(h.measuredAt), 'yyyy-MM-dd') === overview.date
+      );
+      const text = await enrichDailySummaryWithGemini(
+        overview,
+        dayBp,
+        dayVitals,
+        profile,
+        dayHr
+      );
       setAiSummaries((prev) => ({ ...prev, [overview.date]: text }));
     } finally {
       setLoadingAiDate(null);
@@ -124,12 +143,11 @@ export const DailyOverviewTimeline: React.FC<DailyOverviewTimelineProps> = ({
             État général du jour
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Croisement quotidien des constantes, symptômes et tendances glissantes (3–4j / 7j poids)
+            Croisement quotidien des constantes, corrélations SpO₂/Tension ↔ BPM et tendances glissantes
           </p>
         </div>
       </div>
 
-      {/* Timeline verticale décroissante */}
       <div className="relative space-y-3 before:absolute before:bottom-3 before:left-4 before:top-3 before:w-0.5 before:bg-slate-200 dark:before:bg-slate-800">
         {overviews.map((day) => {
           const isOpen = expandedDate === day.date;
@@ -139,11 +157,15 @@ export const DailyOverviewTimeline: React.FC<DailyOverviewTimelineProps> = ({
           const dayVitals = vitalEntries.filter(
             (v) => format(parseISO(v.measuredAt), 'yyyy-MM-dd') === day.date
           );
+          const dayStandaloneHr = heartRates.filter(
+            (h) =>
+              !h.linkedRecordId &&
+              format(parseISO(h.measuredAt), 'yyyy-MM-dd') === day.date
+          );
           const summaryText = aiSummaries[day.date] ?? day.summary;
 
           return (
             <div key={day.date} className="relative pl-9">
-              {/* Point sur la timeline */}
               <span
                 className={`absolute left-2.5 top-4 h-3.5 w-3.5 rounded-full ring-4 ring-white dark:ring-slate-900 ${
                   day.status === 'stable'
@@ -177,7 +199,9 @@ export const DailyOverviewTimeline: React.FC<DailyOverviewTimelineProps> = ({
                     </div>
 
                     <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 dark:text-slate-400">
-                      <span>{dayBp.length + dayVitals.length} mesure(s)</span>
+                      <span>
+                        {dayBp.length + dayVitals.length + dayStandaloneHr.length} mesure(s)
+                      </span>
                       {isOpen ? (
                         <ChevronUp className="h-4 w-4" />
                       ) : (
@@ -186,7 +210,6 @@ export const DailyOverviewTimeline: React.FC<DailyOverviewTimelineProps> = ({
                     </span>
                   </div>
 
-                  {/* Signaux saillants (max 3) */}
                   <div className="flex flex-wrap gap-1.5">
                     {day.keySignals.map((sig, i) => (
                       <span
@@ -198,13 +221,11 @@ export const DailyOverviewTimeline: React.FC<DailyOverviewTimelineProps> = ({
                     ))}
                   </div>
 
-                  {/* Résumé 1-2 phrases */}
                   <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-200">
                     {summaryText}
                   </p>
                 </button>
 
-                {/* Détail dépliable des mesures et symptômes de la journée */}
                 {isOpen && (
                   <div className="border-t border-slate-200/70 bg-white/80 p-3.5 space-y-2.5 rounded-b-xl dark:border-slate-800 dark:bg-slate-900/75">
                     <div className="flex items-center justify-between">
@@ -233,6 +254,13 @@ export const DailyOverviewTimeline: React.FC<DailyOverviewTimelineProps> = ({
                           bp.customSymptomIds,
                           profile.customSymptoms
                         );
+                        const linkedHr = getLinkedHeartRate?.(bp.id);
+                        const effectiveBpm = linkedHr?.value ?? bp.heartRate;
+                        const bpmFieldStatus =
+                          typeof effectiveBpm === 'number'
+                            ? evaluateHeartRateField(effectiveBpm, profile.thresholds)
+                            : undefined;
+
                         return (
                           <div
                             key={bp.id}
@@ -255,13 +283,13 @@ export const DailyOverviewTimeline: React.FC<DailyOverviewTimelineProps> = ({
                                 unit="mmHg"
                                 status={bp.fieldStatuses.diastolic}
                               />
-                              {typeof bp.heartRate === 'number' && (
+                              {typeof effectiveBpm === 'number' && (
                                 <>
                                   <span>•</span>
                                   <HighlightedNumber
-                                    value={bp.heartRate}
+                                    value={effectiveBpm}
                                     unit="bpm"
-                                    status={bp.fieldStatuses.heartRate ?? 'green'}
+                                    status={bpmFieldStatus ?? bp.fieldStatuses.heartRate ?? 'green'}
                                   />
                                 </>
                               )}
@@ -290,6 +318,12 @@ export const DailyOverviewTimeline: React.FC<DailyOverviewTimelineProps> = ({
                           v.customSymptomIds,
                           profile.customSymptoms
                         );
+                        const linkedHr = v.type === 'spo2' ? getLinkedHeartRate?.(v.id) : undefined;
+                        const primaryStatus =
+                          v.type === 'spo2'
+                            ? evaluateThreshold(v.value, profile.thresholds.spo2)
+                            : v.status;
+
                         return (
                           <div
                             key={v.id}
@@ -305,11 +339,35 @@ export const DailyOverviewTimeline: React.FC<DailyOverviewTimelineProps> = ({
                               <HighlightedNumber
                                 value={v.value}
                                 unit={v.unit}
-                                status={v.status}
+                                status={primaryStatus}
                               />
+                              {linkedHr && (
+                                <>
+                                  <span>•</span>
+                                  <HighlightedNumber
+                                    value={linkedHr.value}
+                                    unit="bpm"
+                                    status={evaluateHeartRateField(
+                                      linkedHr.value,
+                                      profile.thresholds
+                                    )}
+                                  />
+                                </>
+                              )}
                               {v.type === 'glucose' && v.context && (
                                 <span className="text-slate-500">
                                   ({GLUCOSE_CONTEXT_LABELS[v.context] ?? v.context})
+                                </span>
+                              )}
+                              {v.type === 'spo2' && (v.context || linkedHr?.context) && (
+                                <span className="text-slate-500">
+                                  (
+                                  {BP_CONTEXT_LABELS[
+                                    (v.context ?? linkedHr?.context) as keyof typeof BP_CONTEXT_LABELS
+                                  ] ??
+                                    v.context ??
+                                    linkedHr?.context}
+                                  )
                                 </span>
                               )}
                             </div>
@@ -325,6 +383,28 @@ export const DailyOverviewTimeline: React.FC<DailyOverviewTimelineProps> = ({
                           </div>
                         );
                       })}
+
+                      {dayStandaloneHr.map((hr) => (
+                        <div
+                          key={hr.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-white px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-800/70"
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold tabular-nums text-slate-500">
+                              {formatSwissTime(hr.measuredAt)}
+                            </span>
+                            <span className="font-medium text-slate-700 dark:text-slate-300">
+                              Pouls ({HEART_RATE_SOURCE_LABELS[hr.source]}) :
+                            </span>
+                            <HighlightedNumber
+                              value={hr.value}
+                              unit="bpm"
+                              status={evaluateHeartRateField(hr.value, profile.thresholds)}
+                            />
+                          </div>
+                          <StatusBadge status={hr.status} />
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}

@@ -52,9 +52,11 @@ users/{uid}/
 ├── settings/
 │   └── patientProfile           # Document unique : profil patiente & seuils personnalisés
 ├── bloodPressureEntries/
-│   └── {entryId}                # Mesures de Pression artérielle & Pouls
-└── vitalEntries/
-    └── {entryId}                # Mesures de Glycémie, SpO2, Température et Poids
+│   └── {entryId}                # Mesures de Pression artérielle (& BPM legacy optionnel)
+├── vitalEntries/
+│   └── {entryId}                # Mesures de Glycémie, SpO2, Température et Poids
+└── heart_rate/
+    └── {entryId}                # Série temporelle unifiée des BPM (Tensiomètre, Oxymètre, Manuel)
 ```
 
 ---

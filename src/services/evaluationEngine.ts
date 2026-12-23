@@ -16,6 +16,7 @@ import type {
   BloodPressureEntry,
   DailyHealthOverview,
   DailyStatusLevel,
+  HeartRateEntry,
   PatientProfile,
   PeriodFilter,
   QuickSymptom,
@@ -29,6 +30,7 @@ import {
   formatSwissDate,
   formatSwissTime,
   GLUCOSE_CONTEXT_LABELS,
+  HEART_RATE_SOURCE_LABELS,
   QUICK_SYMPTOM_LABELS,
 } from '../utils/formatters';
 
@@ -77,6 +79,220 @@ export function worstStatus(statuses: StatusLevel[]): StatusLevel {
  */
 export function hasCriticalSymptoms(symptoms: QuickSymptom[]): boolean {
   return symptoms.some((s) => CRITICAL_SYMPTOMS.includes(s));
+}
+
+/**
+ * Évalue uniquement le chiffre brut d'une fréquence cardiaque (BPM) pour la mise en évidence visuelle.
+ */
+export function evaluateHeartRateField(
+  value: number,
+  thresholds: Pick<PatientProfile['thresholds'], 'heartRate'>
+): StatusLevel {
+  return evaluateThreshold(value, thresholds.heartRate);
+}
+
+/**
+ * Évalue de façon déterministe une entrée de fréquence cardiaque (BPM) en tenant compte
+ * des seuils personnalisés de la patiente et des éventuels symptômes critiques.
+ */
+export function evaluateHeartRate(
+  value: number,
+  thresholds: Pick<PatientProfile['thresholds'], 'heartRate'>,
+  symptoms: QuickSymptom[] = []
+): StatusLevel {
+  const rawStatus = evaluateThreshold(value, thresholds.heartRate);
+  if (hasCriticalSymptoms(symptoms)) {
+    return worstStatus([rawStatus, 'orange']);
+  }
+  return rawStatus;
+}
+
+/**
+ * Construit la série temporelle unifiée des fréquences cardiaques (triée par `measuredAt` décroissant),
+ * en fusionnant la collection dédiée `heart_rate` et les éventuelles entrées historiques (`legacy`)
+ * de `BloodPressureEntry.heartRate` non encore migrées, sans créer de doublon.
+ */
+export function buildUnifiedHeartRateSeries(
+  heartRateEntries: HeartRateEntry[],
+  bpEntries: BloodPressureEntry[],
+  profile: PatientProfile
+): HeartRateEntry[] {
+  const linkedIdsPresent = new Set<string>();
+  const evaluatedReal: HeartRateEntry[] = heartRateEntries.map((hr) => {
+    if (hr.linkedRecordId) linkedIdsPresent.add(hr.linkedRecordId);
+    return {
+      ...hr,
+      status: evaluateHeartRate(hr.value, profile.thresholds, hr.symptoms),
+    };
+  });
+
+  const legacyFallback: HeartRateEntry[] = [];
+  for (const bp of bpEntries) {
+    if (
+      typeof bp.heartRate === 'number' &&
+      Number.isFinite(bp.heartRate) &&
+      !linkedIdsPresent.has(bp.id)
+    ) {
+      legacyFallback.push({
+        id: `legacy_bp_${bp.id}`,
+        measuredAt: bp.measuredAt,
+        value: bp.heartRate,
+        source: 'blood_pressure',
+        linkedRecordId: bp.id,
+        context: bp.context,
+        symptoms: bp.symptoms,
+        customSymptomIds: bp.customSymptomIds,
+        note: bp.note,
+        status: evaluateHeartRate(bp.heartRate, profile.thresholds, bp.symptoms),
+      });
+    }
+  }
+
+  return [...evaluatedReal, ...legacyFallback].sort(
+    (a, b) => parseISO(b.measuredAt).getTime() - parseISO(a.measuredAt).getTime()
+  );
+}
+
+export interface CorrelatedSpo2Pair {
+  spo2Id: string;
+  measuredAt: string;
+  spo2Percent: number;
+  spo2Status: StatusLevel;
+  heartRateBpm: number | null;
+  heartRateStatus: StatusLevel | null;
+  possibleCardiacCompensation: boolean;
+  isolatedSensorDropCheck: boolean;
+  symptoms: QuickSymptom[];
+  note?: string;
+}
+
+export interface CorrelatedBpPair {
+  bpId: string;
+  measuredAt: string;
+  systolic: number;
+  diastolic: number;
+  heartRateBpm: number | null;
+  globalStatus: StatusLevel;
+  context?: string;
+  symptoms: QuickSymptom[];
+  note?: string;
+}
+
+export interface CorrelatedVitalsPayload {
+  spo2Correlations: CorrelatedSpo2Pair[];
+  bpCorrelations: CorrelatedBpPair[];
+  isolatedHeartRates: Array<{
+    id: string;
+    measuredAt: string;
+    bpm: number;
+    source: HeartRateEntry['source'];
+    status: StatusLevel;
+  }>;
+  heartRateTrendSummary: {
+    count: number;
+    avgBpm: number | null;
+    minBpm: number | null;
+    maxBpm: number | null;
+  };
+}
+
+/**
+ * Assemble les mesures de `spo2`, `bloodPressureEntries` et `heart_rate` via `linkedRecordId`
+ * (tout en conservant les mesures isolées) pour l'analyse déterministe croisée et l'agent IA Gemini.
+ */
+export function buildCorrelatedVitalsPayload(
+  bpEntries: BloodPressureEntry[],
+  vitalEntries: VitalEntry[],
+  heartRateEntries: HeartRateEntry[],
+  profile: PatientProfile
+): CorrelatedVitalsPayload {
+  const unifiedHr = buildUnifiedHeartRateSeries(heartRateEntries, bpEntries, profile);
+  const hrByLinkedId = new Map<string, HeartRateEntry>();
+  const consumedHrIds = new Set<string>();
+
+  for (const hr of unifiedHr) {
+    if (hr.linkedRecordId && !hrByLinkedId.has(hr.linkedRecordId)) {
+      hrByLinkedId.set(hr.linkedRecordId, hr);
+    }
+  }
+
+  const spo2Entries = vitalEntries.filter((v) => v.type === 'spo2');
+  const spo2Correlations: CorrelatedSpo2Pair[] = spo2Entries.map((s) => {
+    const linkedHr = hrByLinkedId.get(s.id) ?? null;
+    if (linkedHr) consumedHrIds.add(linkedHr.id);
+
+    const spo2RawStatus = evaluateThreshold(s.value, profile.thresholds.spo2);
+    const hrRawStatus = linkedHr
+      ? evaluateThreshold(linkedHr.value, profile.thresholds.heartRate)
+      : null;
+    const isHrElevated =
+      linkedHr !== null &&
+      linkedHr.value > profile.thresholds.heartRate.greenMax &&
+      hrRawStatus !== 'green';
+
+    const possibleCardiacCompensation = spo2RawStatus !== 'green' && isHrElevated;
+    const isolatedSensorDropCheck =
+      spo2RawStatus !== 'green' && linkedHr !== null && hrRawStatus === 'green';
+
+    return {
+      spo2Id: s.id,
+      measuredAt: s.measuredAt,
+      spo2Percent: s.value,
+      spo2Status: s.status,
+      heartRateBpm: linkedHr ? linkedHr.value : null,
+      heartRateStatus: hrRawStatus,
+      possibleCardiacCompensation,
+      isolatedSensorDropCheck,
+      symptoms: s.symptoms,
+      note: s.note,
+    };
+  });
+
+  const bpCorrelations: CorrelatedBpPair[] = bpEntries.map((b) => {
+    const linkedHr = hrByLinkedId.get(b.id) ?? null;
+    if (linkedHr) consumedHrIds.add(linkedHr.id);
+    const bpm = linkedHr ? linkedHr.value : typeof b.heartRate === 'number' ? b.heartRate : null;
+
+    return {
+      bpId: b.id,
+      measuredAt: b.measuredAt,
+      systolic: b.systolic,
+      diastolic: b.diastolic,
+      heartRateBpm: bpm,
+      globalStatus: b.globalStatus,
+      context: b.context,
+      symptoms: b.symptoms,
+      note: b.note,
+    };
+  });
+
+  const isolatedHeartRates = unifiedHr
+    .filter((hr) => !consumedHrIds.has(hr.id))
+    .map((hr) => ({
+      id: hr.id,
+      measuredAt: hr.measuredAt,
+      bpm: hr.value,
+      source: hr.source,
+      status: hr.status,
+    }));
+
+  const hrVals = unifiedHr.map((h) => h.value);
+  const avgBpm =
+    hrVals.length > 0
+      ? Math.round(hrVals.reduce((acc, v) => acc + v, 0) / hrVals.length)
+      : null;
+
+  return {
+    spo2Correlations,
+    bpCorrelations,
+    isolatedHeartRates,
+    heartRateTrendSummary: {
+      count: hrVals.length,
+      avgBpm,
+      minBpm: hrVals.length > 0 ? Math.min(...hrVals) : null,
+      maxBpm: hrVals.length > 0 ? Math.max(...hrVals) : null,
+    },
+  };
 }
 
 export interface SystolicDropAnalysis {
@@ -182,7 +398,6 @@ export function detectRapidWeightGain(
     })
     .map((e) => ({ value: e.value, measuredAt: e.measuredAt, isRefAnchor: false }));
 
-  // Inclure le poids de référence daté comme point d'ancrage s'il se situe dans la fenêtre [0..maxWindowDays]
   if (
     profile.referenceWeightDate &&
     parsedRefDate &&
@@ -241,23 +456,28 @@ export function detectRapidWeightGain(
 }
 
 /**
- * Évalue de façon 100 % déterministe une saisie de Pression Artérielle & Pouls.
- * Applique la règle du pire statut, la détection de chute systolique > 20 mmHg,
- * et le forçage orange minimum en cas de symptôme critique.
+ * Évalue de façon 100 % déterministe une saisie de Pression Artérielle (& Pouls optionnel).
+ * Applique la règle du pire statut uniquement sur les champs présents, la détection de chute
+ * systolique > 20 mmHg, et le forçage orange minimum en cas de symptôme critique.
  */
 export function evaluateBloodPressureEntry(
   input: Omit<BloodPressureEntry, 'fieldStatuses' | 'globalStatus' | 'aiAnalysis'>,
   profile: PatientProfile,
-  existingEntries: BloodPressureEntry[] = []
+  existingEntries: BloodPressureEntry[] = [],
+  linkedHeartRateValue?: number
 ): Pick<BloodPressureEntry, 'fieldStatuses' | 'globalStatus' | 'aiAnalysis'> {
-  const hasHeartRate =
-    typeof input.heartRate === 'number' && Number.isFinite(input.heartRate);
+  const effectiveHr =
+    typeof linkedHeartRateValue === 'number' && Number.isFinite(linkedHeartRateValue)
+      ? linkedHeartRateValue
+      : typeof input.heartRate === 'number' && Number.isFinite(input.heartRate)
+        ? input.heartRate
+        : undefined;
 
   const fieldStatuses: BloodPressureEntry['fieldStatuses'] = {
     systolic: evaluateThreshold(input.systolic, profile.thresholds.systolic),
     diastolic: evaluateThreshold(input.diastolic, profile.thresholds.diastolic),
-    ...(hasHeartRate
-      ? { heartRate: evaluateThreshold(input.heartRate!, profile.thresholds.heartRate) }
+    ...(effectiveHr !== undefined
+      ? { heartRate: evaluateThreshold(effectiveHr, profile.thresholds.heartRate) }
       : {}),
   };
 
@@ -288,7 +508,7 @@ export function evaluateBloodPressureEntry(
   }
 
   const aiAnalysis = buildDeterministicBpAnalysis(
-    input,
+    { ...input, heartRate: effectiveHr },
     fieldStatuses,
     globalStatus,
     dropAnalysis,
@@ -368,7 +588,6 @@ function buildDeterministicBpAnalysis(
     };
   }
 
-  // Cas orange modéré
   const details: string[] = [];
   if (isLowSys) details.push(`systolique basse (${input.systolic} mmHg)`);
   if (isHighSys) details.push(`systolique élevée (${input.systolic} mmHg)`);
@@ -392,9 +611,6 @@ function buildDeterministicBpAnalysis(
   };
 }
 
-/**
- * Normalise une valeur de glycémie dans l'unité du profil patiente pour comparaison aux seuils.
- */
 function normalizeGlucoseValue(
   value: number,
   entryUnit: VitalEntry['unit'],
@@ -411,13 +627,16 @@ function normalizeGlucoseValue(
 }
 
 /**
- * Évalue une entrée de constante vitale (Poids, Glycémie, SpO2, Température)
- * et produit une note de suivi déterministe concise.
+ * Évalue une entrée de constante vitale (Poids, Glycémie, SpO2, Température).
+ * Pour `spo2`, intègre la règle déterministe de croisement SpO₂ ↔ BPM lié :
+ * - SpO₂ < 94 % (`orange` ou `red`) + BPM élevé (`orange` ou `red`) -> signale une compensation cardiaque possible.
+ * - SpO₂ < 90 % -> maintient systématiquement le déclenchement déterministe `red` (Avis médical).
  */
 export function evaluateVitalEntry(
   input: Omit<VitalEntry, 'status' | 'aiNote'>,
   profile: PatientProfile,
-  existingVitals: VitalEntry[] = []
+  existingVitals: VitalEntry[] = [],
+  linkedHeartRateValue?: number
 ): Pick<VitalEntry, 'status' | 'aiNote'> {
   let status: StatusLevel = 'green';
   let aiNote = '';
@@ -498,13 +717,43 @@ export function evaluateVitalEntry(
     }
 
     case 'spo2': {
-      status = evaluateThreshold(input.value, profile.thresholds.spo2);
-      if (status === 'red') {
-        aiNote = `Saturation basse (${input.value} %) : vérifier la position assise et la chaleur des doigts, recontrôler et demander un avis médical rapide si confirmé.`;
-      } else if (status === 'orange') {
-        aiNote = `SpO2 légèrement réduite (${input.value} %) : recontrôler après quelques respirations calmes en position assise.`;
+      const spo2RawStatus = evaluateThreshold(input.value, profile.thresholds.spo2);
+      const hasLinkedHr =
+        typeof linkedHeartRateValue === 'number' && Number.isFinite(linkedHeartRateValue);
+      const hrRawStatus = hasLinkedHr
+        ? evaluateThreshold(linkedHeartRateValue!, profile.thresholds.heartRate)
+        : undefined;
+      const isHrElevated =
+        hasLinkedHr &&
+        linkedHeartRateValue! > profile.thresholds.heartRate.greenMax &&
+        hrRawStatus !== 'green';
+
+      status = hrRawStatus ? worstStatus([spo2RawStatus, hrRawStatus]) : spo2RawStatus;
+      // Garde-fou déterministe : SpO2 < orangeLowMin (< 90 % par défaut) force toujours 'red' (Avis médical)
+      if (input.value < profile.thresholds.spo2.orangeLowMin) {
+        status = 'red';
+      }
+
+      if (spo2RawStatus !== 'green' && isHrElevated) {
+        aiNote =
+          spo2RawStatus === 'red'
+            ? `Saturation critique (${input.value} %) associée à un pouls élevé (${linkedHeartRateValue} bpm) : compensation cardiaque possible face à une baisse de SpO₂. Repos assis immédiat et avis médical rapide recommandé.`
+            : `SpO₂ abaissée (${input.value} %) avec pouls accéléré (${linkedHeartRateValue} bpm) : compensation cardiaque possible face à une baisse de SpO₂. Recontrôler au repos assis et surveiller attentivement.`;
+      } else if (spo2RawStatus === 'red') {
+        aiNote = hasLinkedHr
+          ? `Saturation basse (${input.value} % • pouls à ${linkedHeartRateValue} bpm) : vérifier la position assise et la chaleur des doigts, recontrôler et demander un avis médical rapide si confirmé.`
+          : `Saturation basse (${input.value} %) : vérifier la position assise et la chaleur des doigts, recontrôler et demander un avis médical rapide si confirmé.`;
+      } else if (spo2RawStatus === 'orange') {
+        aiNote =
+          hasLinkedHr && hrRawStatus === 'green'
+            ? `SpO₂ légèrement réduite (${input.value} % • pouls calme à ${linkedHeartRateValue} bpm) : vérifier la pose de l'oxymètre / doigts froids et recontrôler après quelques respirations calmes.`
+            : `SpO2 légèrement réduite (${input.value} %) : recontrôler après quelques respirations calmes en position assise.`;
+      } else if (hasLinkedHr && hrRawStatus && hrRawStatus !== 'green') {
+        aiNote = `Oxygénation satisfaisante (${input.value} %), mais pouls hors zone confort (${linkedHeartRateValue} bpm) à recontrôler au repos.`;
       } else {
-        aiNote = `Oxygénation satisfaisante (${input.value} %).`;
+        aiNote = hasLinkedHr
+          ? `Oxygénation (${input.value} %) et pouls (${linkedHeartRateValue} bpm) satisfaisants.`
+          : `Oxygénation satisfaisante (${input.value} %).`;
       }
       break;
     }
@@ -536,19 +785,43 @@ export function evaluateVitalEntry(
 }
 
 /**
- * Recalcule l'ensemble de l'historique lorsque les seuils du profil patiente sont modifiés.
+ * Recalcule l'ensemble de l'historique (Tension, Constantes et Fréquence cardiaque unifiée)
+ * lorsque les seuils du profil patiente ou des mesures liées sont modifiés.
  */
 export function recalculateAllEntries(
   bpEntries: BloodPressureEntry[],
   vitalEntries: VitalEntry[],
-  profile: PatientProfile
-): { bpEntries: BloodPressureEntry[]; vitalEntries: VitalEntry[] } {
+  profile: PatientProfile,
+  heartRateEntries: HeartRateEntry[] = []
+): {
+  bpEntries: BloodPressureEntry[];
+  vitalEntries: VitalEntry[];
+  heartRateEntries: HeartRateEntry[];
+} {
+  const hrByLinkedId = new Map<string, HeartRateEntry>();
+  const recalculatedHr: HeartRateEntry[] = heartRateEntries.map((hr) => {
+    const updated: HeartRateEntry = {
+      ...hr,
+      status: evaluateHeartRate(hr.value, profile.thresholds, hr.symptoms),
+    };
+    if (updated.linkedRecordId) {
+      hrByLinkedId.set(updated.linkedRecordId, updated);
+    }
+    return updated;
+  });
+
   const sortedBpAsc = [...bpEntries].sort(
     (a, b) => parseISO(a.measuredAt).getTime() - parseISO(b.measuredAt).getTime()
   );
   const recalculatedBp: BloodPressureEntry[] = [];
   for (const entry of sortedBpAsc) {
-    const evaluated = evaluateBloodPressureEntry(entry, profile, recalculatedBp);
+    const linkedHr = hrByLinkedId.get(entry.id);
+    const evaluated = evaluateBloodPressureEntry(
+      entry,
+      profile,
+      recalculatedBp,
+      linkedHr?.value
+    );
     recalculatedBp.push({
       ...entry,
       fieldStatuses: evaluated.fieldStatuses,
@@ -562,7 +835,13 @@ export function recalculateAllEntries(
   );
   const recalculatedVitals: VitalEntry[] = [];
   for (const entry of sortedVitalsAsc) {
-    const evaluated = evaluateVitalEntry(entry, profile, recalculatedVitals);
+    const linkedHr = entry.type === 'spo2' ? hrByLinkedId.get(entry.id) : undefined;
+    const evaluated = evaluateVitalEntry(
+      entry,
+      profile,
+      recalculatedVitals,
+      linkedHr?.value
+    );
     recalculatedVitals.push({
       ...entry,
       status: evaluated.status,
@@ -577,48 +856,67 @@ export function recalculateAllEntries(
     vitalEntries: recalculatedVitals.sort(
       (a, b) => parseISO(b.measuredAt).getTime() - parseISO(a.measuredAt).getTime()
     ),
+    heartRateEntries: recalculatedHr.sort(
+      (a, b) => parseISO(b.measuredAt).getTime() - parseISO(a.measuredAt).getTime()
+    ),
   };
 }
 
 /**
  * Génère la timeline décroissante « État général du jour » en croisant :
- * - les mesures du jour,
+ * - les mesures du jour (y compris la série unifiée `heart_rate` et le croisement SpO₂ + BPM),
  * - les symptômes cochés,
  * - la tendance glissante sur 3 à 4 jours (et 7 jours pour le poids).
  */
 export function buildDailyHealthOverviews(
   bpEntries: BloodPressureEntry[],
   vitalEntries: VitalEntry[],
-  profile: PatientProfile
+  profile: PatientProfile,
+  heartRateEntries: HeartRateEntry[] = []
 ): DailyHealthOverview[] {
+  const unifiedHr = buildUnifiedHeartRateSeries(heartRateEntries, bpEntries, profile);
+  const hrByLinkedId = new Map<string, HeartRateEntry>();
+  for (const hr of unifiedHr) {
+    if (hr.linkedRecordId && !hrByLinkedId.has(hr.linkedRecordId)) {
+      hrByLinkedId.set(hr.linkedRecordId, hr);
+    }
+  }
+
   const dayMap = new Map<
     string,
-    { bp: BloodPressureEntry[]; vitals: VitalEntry[] }
+    { bp: BloodPressureEntry[]; vitals: VitalEntry[]; standaloneHr: HeartRateEntry[] }
   >();
+
+  const getBucket = (dayKey: string) =>
+    dayMap.get(dayKey) ?? { bp: [], vitals: [], standaloneHr: [] };
 
   for (const bp of bpEntries) {
     const dayKey = format(parseISO(bp.measuredAt), 'yyyy-MM-dd');
-    const bucket = dayMap.get(dayKey) ?? { bp: [], vitals: [] };
+    const bucket = getBucket(dayKey);
     bucket.bp.push(bp);
     dayMap.set(dayKey, bucket);
   }
 
   for (const v of vitalEntries) {
     const dayKey = format(parseISO(v.measuredAt), 'yyyy-MM-dd');
-    const bucket = dayMap.get(dayKey) ?? { bp: [], vitals: [] };
+    const bucket = getBucket(dayKey);
     bucket.vitals.push(v);
     dayMap.set(dayKey, bucket);
   }
 
+  for (const hr of unifiedHr) {
+    if (!hr.linkedRecordId) {
+      const dayKey = format(parseISO(hr.measuredAt), 'yyyy-MM-dd');
+      const bucket = getBucket(dayKey);
+      bucket.standaloneHr.push(hr);
+      dayMap.set(dayKey, bucket);
+    }
+  }
+
   const sortedDaysDesc = Array.from(dayMap.keys()).sort((a, b) => b.localeCompare(a));
   const weightEntries = vitalEntries.filter((v) => v.type === 'weight');
-
-  // Calcul d'un score de risque journalier pour déterminer la flèche de tendance sur 3-4 jours
   const daySeverityScores = new Map<string, number>();
-
   const overviews: DailyHealthOverview[] = [];
-
-  // Parcours ascendant d'abord pour calculer les scores historiques et tendances
   const sortedDaysAsc = [...sortedDaysDesc].reverse();
 
   for (const dayKey of sortedDaysAsc) {
@@ -640,9 +938,11 @@ export function buildDailyHealthOverviews(
         mildSymptomCount++;
       }
 
+      const linkedHr = hrByLinkedId.get(bp.id);
+      const bpmVal = linkedHr?.value ?? bp.heartRate;
+
       if (bp.globalStatus !== 'green') {
-        const hrPart =
-          typeof bp.heartRate === 'number' ? ` • ${bp.heartRate} bpm` : ' mmHg';
+        const hrPart = typeof bpmVal === 'number' ? ` • ${bpmVal} bpm` : ' mmHg';
         signals.push(
           `TA ${bp.systolic}/${bp.diastolic}${hrPart} (${formatSwissTime(bp.measuredAt)})`
         );
@@ -665,7 +965,6 @@ export function buildDailyHealthOverviews(
       }
 
       if (v.type === 'weight') {
-        // Fenêtre de 7 jours pour le poids (incluant le poids de référence daté s'il tombe dans ces 7 jours)
         const rapid = detectRapidWeightGain(v.value, v.measuredAt, weightEntries, profile, v.id);
         const sevenDaysPriorValues = weightEntries
           .filter((w) => {
@@ -700,20 +999,45 @@ export function buildDailyHealthOverviews(
         } else if (v.status !== 'green') {
           signals.push(`Poids ${v.value} kg`);
         }
+      } else if (v.type === 'spo2') {
+        const linkedHr = hrByLinkedId.get(v.id);
+        const spo2Raw = evaluateThreshold(v.value, profile.thresholds.spo2);
+        const isCompensating =
+          spo2Raw !== 'green' &&
+          linkedHr !== undefined &&
+          linkedHr.value > profile.thresholds.heartRate.greenMax &&
+          evaluateThreshold(linkedHr.value, profile.thresholds.heartRate) !== 'green';
+
+        if (isCompensating) {
+          signals.unshift(
+            `Compensation cardiaque possible (SpO₂ ${v.value}% • ${linkedHr!.value} bpm)`
+          );
+        } else if (v.status !== 'green') {
+          const hrSuffix = linkedHr ? ` • ${linkedHr.value} bpm` : '';
+          signals.push(`SpO2 ${v.value} %${hrSuffix} (${formatSwissTime(v.measuredAt)})`);
+        }
       } else if (v.status !== 'green') {
         const label =
           v.type === 'glucose'
             ? `Glycémie ${v.value} ${v.unit}`
-            : v.type === 'spo2'
-              ? `SpO2 ${v.value} %`
-              : `Temp. ${v.value} °C`;
+            : `Temp. ${v.value} °C`;
         signals.push(`${label} (${formatSwissTime(v.measuredAt)})`);
       }
     }
 
-    // Collecter les symptômes saillants du jour
+    for (const hr of bucket.standaloneHr) {
+      if (hr.status === 'red') redCount++;
+      else if (hr.status === 'orange') orangeCount++;
+
+      if (hr.status !== 'green') {
+        signals.push(
+          `Pouls ${hr.value} bpm (${HEART_RATE_SOURCE_LABELS[hr.source]}, ${formatSwissTime(hr.measuredAt)})`
+        );
+      }
+    }
+
     const daySymptoms = new Set<string>();
-    for (const item of [...bucket.bp, ...bucket.vitals]) {
+    for (const item of [...bucket.bp, ...bucket.vitals, ...bucket.standaloneHr]) {
       for (const s of item.symptoms) {
         if (s !== 'ras') daySymptoms.add(QUICK_SYMPTOM_LABELS[s]);
       }
@@ -726,7 +1050,6 @@ export function buildDailyHealthOverviews(
       signals.push(`Symptômes : ${Array.from(daySymptoms).slice(0, 2).join(', ')}`);
     }
 
-    // Détermination des 4 niveaux de synthèse quotidienne
     let status: DailyStatusLevel = 'stable';
     if (redCount > 0 || (criticalSymptomCount > 0 && orangeCount >= 2)) {
       status = 'alert';
@@ -742,7 +1065,6 @@ export function buildDailyHealthOverviews(
       redCount * 4 + orangeCount * 2 + criticalSymptomCount * 2 + mildSymptomCount;
     daySeverityScores.set(dayKey, severityScore);
 
-    // Calcul de la flèche de tendance vs les 3-4 derniers jours
     const priorWindowScores: number[] = [];
     for (let offset = 1; offset <= 4; offset++) {
       const prevKey = format(subDays(parseISO(dayKey), offset), 'yyyy-MM-dd');
@@ -755,13 +1077,14 @@ export function buildDailyHealthOverviews(
       const avgPrior =
         priorWindowScores.reduce((a, b) => a + b, 0) / priorWindowScores.length;
       if (severityScore <= avgPrior - 1.2) {
-        trendArrow = 'up'; // Amélioration / retour vers l'équilibre
+        trendArrow = 'up';
       } else if (severityScore >= avgPrior + 1.2) {
-        trendArrow = 'down'; // Dérive / vigilance accrue vs jours précédents
+        trendArrow = 'down';
       }
     }
 
-    const totalMeasures = bucket.bp.length + bucket.vitals.length;
+    const totalMeasures =
+      bucket.bp.length + bucket.vitals.length + bucket.standaloneHr.length;
     const uniqueSignals = Array.from(new Set(signals)).slice(0, 3);
     if (uniqueSignals.length === 0) {
       uniqueSignals.push(`${totalMeasures} mesure${totalMeasures > 1 ? 's' : ''} dans la zone cible`);
@@ -807,9 +1130,6 @@ function buildDailySummarySentence(
   }
 }
 
-/**
- * Calcule les bornes de dates [start, end] pour un filtre de période donné.
- */
 export function resolvePeriodBounds(
   filter: PeriodFilter,
   allTimestamps: string[] = []
@@ -846,9 +1166,6 @@ export function resolvePeriodBounds(
   }
 }
 
-/**
- * Filtre une liste d'entrées horodatées selon le filtre de période actif.
- */
 export function filterByPeriod<T extends { measuredAt: string }>(
   entries: T[],
   filter: PeriodFilter
@@ -864,9 +1181,6 @@ export function filterByPeriod<T extends { measuredAt: string }>(
   });
 }
 
-/**
- * Compare deux StatusLevel et retourne le plus sévère.
- */
 export function maxStatus(a: StatusLevel, b: StatusLevel): StatusLevel {
   return STATUS_WEIGHT[a] >= STATUS_WEIGHT[b] ? a : b;
 }

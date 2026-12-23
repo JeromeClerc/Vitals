@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { parseISO } from 'date-fns';
 import { Download, Printer, X } from 'lucide-react';
 import { detectRapidWeightGain } from '../../services/evaluationEngine';
 import {
@@ -7,6 +8,7 @@ import {
 } from '../../services/exportService';
 import type {
   BloodPressureEntry,
+  HeartRateEntry,
   PatientProfile,
   PeriodFilter,
   PeriodPreset,
@@ -23,6 +25,7 @@ interface PdfExportModalProps {
   profile: PatientProfile;
   bpEntries: BloodPressureEntry[];
   vitalEntries: VitalEntry[];
+  heartRates: HeartRateEntry[];
   periodFilter: PeriodFilter;
   onChangePeriod: (next: PeriodFilter) => void;
   onClose: () => void;
@@ -36,22 +39,25 @@ const PRESETS: Array<{ id: PeriodPreset; label: string }> = [
   { id: 'all', label: 'Tout' },
 ];
 
-/**
- * Aperçu fidèle & Générateur de la Fiche médicale A4 (strictement 1 page, 210 × 297 mm) :
- * - Téléchargement direct d'un fichier .pdf vectoriel net (jsPDF)
- * - Impression directe navigateur A4 1 page stricte (@media print)
- */
 export const PdfExportModal: React.FC<PdfExportModalProps> = ({
   profile,
   bpEntries,
   vitalEntries,
+  heartRates,
   periodFilter,
   onChangePeriod,
   onClose,
 }) => {
   const report = useMemo(
-    () => computeMedicalReportSummary(profile, bpEntries, vitalEntries, periodFilter),
-    [profile, bpEntries, vitalEntries, periodFilter]
+    () =>
+      computeMedicalReportSummary(
+        profile,
+        bpEntries,
+        vitalEntries,
+        periodFilter,
+        heartRates
+      ),
+    [profile, bpEntries, vitalEntries, periodFilter, heartRates]
   );
 
   const age = calculateAge(profile.birthDate);
@@ -65,7 +71,6 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
       aria-label="Aperçu et export PDF médical A4 1 page"
       className="fixed inset-0 z-50 flex flex-col bg-slate-900/75 backdrop-blur-sm"
     >
-      {/* Barre d'actions (masquée à l'impression) */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900 px-4 py-3 text-white print:hidden">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm font-bold">Fiche médicale A4 (1 page stricte)</span>
@@ -91,7 +96,13 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
           <button
             type="button"
             onClick={() =>
-              downloadMedicalPdfA4(profile, bpEntries, vitalEntries, periodFilter)
+              downloadMedicalPdfA4(
+                profile,
+                bpEntries,
+                vitalEntries,
+                periodFilter,
+                heartRates
+              )
             }
             className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow hover:bg-rose-500"
           >
@@ -119,7 +130,6 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
         </div>
       </div>
 
-      {/* Zone de prévisualisation de la feuille A4 (210 × 297 mm) */}
       <div className="flex-1 overflow-auto p-3 sm:p-6">
         <div
           id="vitals-a4-print-sheet"
@@ -195,14 +205,18 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
                 alerts={report.bpStats.alerts}
               />
               <MiniKpiCard
-                title="Pouls (BPM)"
+                title="Pouls unifié (BPM)"
                 main={report.hrStats.avg !== null ? `${report.hrStats.avg} bpm` : '—'}
                 sub={
                   report.hrStats.min !== null
-                    ? `Min-Max: ${report.hrStats.min}–${report.hrStats.max}`
+                    ? `Min-Max: ${report.hrStats.min}–${report.hrStats.max} (${report.hrStats.count})`
                     : '—'
                 }
-                target={`Cible ${profile.thresholds.heartRate.greenMin}–${profile.thresholds.heartRate.greenMax} bpm`}
+                target={
+                  report.hrStats.fromOxymeterCount > 0
+                    ? `Tensiomètre + ${report.hrStats.fromOxymeterCount} Oxymètre`
+                    : `Cible ${profile.thresholds.heartRate.greenMin}–${profile.thresholds.heartRate.greenMax} bpm`
+                }
                 alerts={report.hrStats.alerts}
               />
               <MiniKpiCard
@@ -273,7 +287,11 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
 
             {/* 3. GRAPHIQUES VECTORIELS SVG NETS */}
             <section className="space-y-2">
-              <VectorSvgBpChart entries={report.bpFiltered} profile={profile} />
+              <VectorSvgBpChart
+                bpEntries={report.bpFiltered}
+                hrEntries={report.hrFiltered}
+                profile={profile}
+              />
               <div className="grid grid-cols-2 gap-2">
                 <VectorSvgWeightChart entries={report.weightFiltered} profile={profile} />
                 <VectorSvgGlucoseChart entries={report.glucoseFiltered} profile={profile} />
@@ -292,7 +310,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
                     <th className="border border-slate-300 px-2 py-1 w-[155px]">Constante(s)</th>
                     <th className="border border-slate-300 px-2 py-1 w-[66px]">Statut</th>
                     <th className="border border-slate-300 px-2 py-1">Symptômes / Note</th>
-                    <th className="border border-slate-300 px-2 py-1 w-[92px]">Contexte</th>
+                    <th className="border border-slate-300 px-2 py-1 w-[92px]">Source / Ctx</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -384,9 +402,10 @@ const MiniKpiCard: React.FC<{
 );
 
 const VectorSvgBpChart: React.FC<{
-  entries: BloodPressureEntry[];
+  bpEntries: BloodPressureEntry[];
+  hrEntries: HeartRateEntry[];
   profile: PatientProfile;
-}> = ({ entries, profile }) => {
+}> = ({ bpEntries, hrEntries, profile }) => {
   const width = 680;
   const height = 148;
   const padL = 32;
@@ -396,30 +415,39 @@ const VectorSvgBpChart: React.FC<{
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
 
-  const allVals = entries.flatMap((e) =>
-    typeof e.heartRate === 'number'
-      ? [e.systolic, e.diastolic, e.heartRate]
-      : [e.systolic, e.diastolic]
-  );
+  const allVals = [
+    ...bpEntries.flatMap((e) => [e.systolic, e.diastolic]),
+    ...hrEntries.map((h) => h.value),
+  ];
   const minY = Math.min(55, ...(allVals.length ? allVals : [60])) - 5;
   const maxY = Math.max(165, ...(allVals.length ? allVals : [160])) + 5;
 
-  const mapY = (v: number) => padT + plotH - ((v - minY) / Math.max(1, maxY - minY)) * plotH;
-  const mapX = (i: number) =>
-    entries.length <= 1 ? padL + plotW / 2 : padL + (i / (entries.length - 1)) * plotW;
+  const allTs = [
+    ...bpEntries.map((e) => parseISO(e.measuredAt).getTime()),
+    ...hrEntries.map((h) => parseISO(h.measuredAt).getTime()),
+  ].sort((a, b) => a - b);
+  const minTs = allTs[0] ?? 0;
+  const maxTs = allTs[allTs.length - 1] ?? 1;
 
-  const sysPoints = entries.map((e, i) => `${mapX(i)},${mapY(e.systolic)}`).join(' ');
-  const diaPoints = entries.map((e, i) => `${mapX(i)},${mapY(e.diastolic)}`).join(' ');
-  const hrPoints = entries
-    .map((e, i) => (typeof e.heartRate === 'number' ? `${mapX(i)},${mapY(e.heartRate)}` : null))
-    .filter((pt): pt is string => pt !== null)
+  const mapY = (v: number) => padT + plotH - ((v - minY) / Math.max(1, maxY - minY)) * plotH;
+  const mapXByTs = (ts: number) =>
+    maxTs === minTs ? padL + plotW / 2 : padL + ((ts - minTs) / (maxTs - minTs)) * plotW;
+
+  const sysPoints = bpEntries
+    .map((e) => `${mapXByTs(parseISO(e.measuredAt).getTime())},${mapY(e.systolic)}`)
+    .join(' ');
+  const diaPoints = bpEntries
+    .map((e) => `${mapXByTs(parseISO(e.measuredAt).getTime())},${mapY(e.diastolic)}`)
+    .join(' ');
+  const hrPoints = hrEntries
+    .map((h) => `${mapXByTs(parseISO(h.measuredAt).getTime())},${mapY(h.value)}`)
     .join(' ');
 
   return (
     <div className="rounded border border-slate-300 p-1.5">
       <svg viewBox={`0 0 ${width} ${height}`} className="h-[42mm] w-full">
         <text x={8} y={13} fontSize="10" fontWeight="bold" fill="#0f172a">
-          Tension artérielle (SYS / DIA) &amp; Pouls — Zone verte confort SYS (
+          Tension artérielle (SYS / DIA) &amp; Pouls unifié (● Tensiomètre / ○ Oxymètre) — Confort SYS (
           {profile.thresholds.systolic.greenMin}–{profile.thresholds.systolic.greenMax} mmHg)
         </text>
         <rect
@@ -449,52 +477,87 @@ const VectorSvgBpChart: React.FC<{
           </g>
         ))}
 
-        {entries.length === 0 ? (
+        {bpEntries.length === 0 && hrEntries.length === 0 ? (
           <text x={padL + 16} y={padT + plotH / 2} fontSize="10" fill="#94a3b8">
-            Aucune mesure de tension sur cette période.
+            Aucune mesure de tension ni de pouls sur cette période.
           </text>
         ) : (
           <>
-            {entries.map((e, i) => (
-              <line
-                key={e.id}
-                x1={mapX(i)}
-                x2={mapX(i)}
-                y1={mapY(e.systolic)}
-                y2={mapY(e.diastolic)}
-                stroke="#cbd5e1"
-                strokeWidth="1.5"
-              />
-            ))}
-            <polyline fill="none" stroke="#0369a1" strokeWidth="2" points={sysPoints} />
-            <polyline fill="none" stroke="#0f766e" strokeWidth="1.7" points={diaPoints} />
+            {bpEntries.map((e) => {
+              const px = mapXByTs(parseISO(e.measuredAt).getTime());
+              return (
+                <line
+                  key={e.id}
+                  x1={px}
+                  x2={px}
+                  y1={mapY(e.systolic)}
+                  y2={mapY(e.diastolic)}
+                  stroke="#cbd5e1"
+                  strokeWidth="1.5"
+                />
+              );
+            })}
+            {sysPoints && (
+              <polyline fill="none" stroke="#0369a1" strokeWidth="2" points={sysPoints} />
+            )}
+            {diaPoints && (
+              <polyline fill="none" stroke="#0f766e" strokeWidth="1.7" points={diaPoints} />
+            )}
             {hrPoints && (
               <polyline
                 fill="none"
                 stroke="#7c3aed"
-                strokeWidth="1.3"
+                strokeWidth="1.35"
                 strokeDasharray="3 2"
                 points={hrPoints}
               />
             )}
-            {entries.map((e, i) => (
-              <g key={`pt-${e.id}`}>
-                <circle cx={mapX(i)} cy={mapY(e.systolic)} r="2.8" fill="#0369a1" />
-                <circle cx={mapX(i)} cy={mapY(e.diastolic)} r="2.3" fill="#0f766e" />
-                {(i === 0 ||
-                  i === entries.length - 1 ||
-                  i === Math.floor(entries.length / 2)) && (
-                  <text
-                    x={mapX(i) - 10}
-                    y={height - 4}
-                    fontSize="8.5"
-                    fill="#64748b"
-                  >
-                    {formatShortDayMonth(e.measuredAt)}
-                  </text>
-                )}
-              </g>
-            ))}
+            {hrEntries.map((h) => {
+              const px = mapXByTs(parseISO(h.measuredAt).getTime());
+              return h.source === 'spo2' ? (
+                <circle
+                  key={`hr-pt-${h.id}`}
+                  cx={px}
+                  cy={mapY(h.value)}
+                  r="2.6"
+                  fill="#ffffff"
+                  stroke="#7c3aed"
+                  strokeWidth="1.4"
+                />
+              ) : (
+                <circle
+                  key={`hr-pt-${h.id}`}
+                  cx={px}
+                  cy={mapY(h.value)}
+                  r="2.2"
+                  fill="#7c3aed"
+                />
+              );
+            })}
+            {bpEntries.map((e) => {
+              const px = mapXByTs(parseISO(e.measuredAt).getTime());
+              return (
+                <g key={`pt-${e.id}`}>
+                  <circle cx={px} cy={mapY(e.systolic)} r="2.8" fill="#0369a1" />
+                  <circle cx={px} cy={mapY(e.diastolic)} r="2.3" fill="#0f766e" />
+                </g>
+              );
+            })}
+            {allTs.length > 0 &&
+              [
+                minTs,
+                ...(maxTs > minTs ? [Math.round((minTs + maxTs) / 2), maxTs] : []),
+              ].map((ts, idx) => (
+                <text
+                  key={idx}
+                  x={mapXByTs(ts) - 10}
+                  y={height - 4}
+                  fontSize="8.5"
+                  fill="#64748b"
+                >
+                  {formatShortDayMonth(new Date(ts))}
+                </text>
+              ))}
           </>
         )}
       </svg>

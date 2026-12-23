@@ -1,5 +1,6 @@
 import type {
   BloodPressureEntry,
+  HeartRateEntry,
   PatientProfile,
   ThresholdRange,
   VitalEntry,
@@ -154,6 +155,7 @@ export const createDefaultPatientProfile = (id = 'default-patient'): PatientProf
 export function generateSampleVitalsData(): {
   bpEntries: Omit<BloodPressureEntry, 'fieldStatuses' | 'globalStatus'>[];
   vitalEntries: Omit<VitalEntry, 'status'>[];
+  heartRateEntries: Omit<HeartRateEntry, 'status'>[];
 } {
   const now = new Date();
   const daysAgoIso = (days: number, hours: number, minutes: number): string => {
@@ -311,6 +313,7 @@ export function generateSampleVitalsData(): {
       measuredAt: daysAgoIso(4, 9, 0),
       value: 95,
       unit: '%',
+      context: 'repos',
       symptoms: ['ras'],
     },
     {
@@ -319,6 +322,7 @@ export function generateSampleVitalsData(): {
       measuredAt: daysAgoIso(1, 18, 0),
       value: 93,
       unit: '%',
+      context: 'repos',
       symptoms: ['fatigue'],
       note: 'Fin de journée pluvieuse.',
     },
@@ -328,6 +332,7 @@ export function generateSampleVitalsData(): {
       measuredAt: daysAgoIso(0, 8, 45),
       value: 96,
       unit: '%',
+      context: 'repos',
       symptoms: ['ras'],
     },
     {
@@ -348,5 +353,49 @@ export function generateSampleVitalsData(): {
     },
   ];
 
-  return { bpEntries, vitalEntries };
+  const heartRateEntries: Omit<HeartRateEntry, 'status'>[] = [
+    ...bpEntries
+      .filter((b) => typeof b.heartRate === 'number')
+      .map((b) => ({
+        id: `hr_bp_${b.id}`,
+        measuredAt: b.measuredAt,
+        value: b.heartRate!,
+        source: 'blood_pressure' as const,
+        linkedRecordId: b.id,
+        context: b.context,
+        symptoms: b.symptoms,
+        customSymptomIds: b.customSymptomIds,
+        note: b.note,
+      })),
+    {
+      id: 'hr_spo2_demo-s-1',
+      measuredAt: daysAgoIso(4, 9, 0),
+      value: 76,
+      source: 'spo2',
+      linkedRecordId: 'demo-s-1',
+      context: 'repos',
+      symptoms: ['ras'],
+    },
+    {
+      id: 'hr_spo2_demo-s-2',
+      measuredAt: daysAgoIso(1, 18, 0),
+      value: 102,
+      source: 'spo2',
+      linkedRecordId: 'demo-s-2',
+      context: 'repos',
+      symptoms: ['fatigue'],
+      note: 'Pouls mesuré à l’oxymètre lors de la baisse légère de SpO2.',
+    },
+    {
+      id: 'hr_spo2_demo-s-3',
+      measuredAt: daysAgoIso(0, 8, 45),
+      value: 75,
+      source: 'spo2',
+      linkedRecordId: 'demo-s-3',
+      context: 'repos',
+      symptoms: ['ras'],
+    },
+  ];
+
+  return { bpEntries, vitalEntries, heartRateEntries };
 }

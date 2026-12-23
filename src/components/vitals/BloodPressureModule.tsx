@@ -11,11 +11,14 @@ import {
   X,
 } from 'lucide-react';
 import type { NewBpPayload } from '../../hooks/useVitals';
+import { evaluateHeartRateField } from '../../services/evaluationEngine';
 import type {
   BloodPressureContext,
   BloodPressureEntry,
+  HeartRateEntry,
   PatientProfile,
   QuickSymptom,
+  VitalModuleTab,
 } from '../../types';
 import {
   BP_CONTEXT_LABELS,
@@ -25,8 +28,9 @@ import {
 } from '../../utils/formatters';
 import { validateBloodPressureInput } from '../../utils/validators';
 import { DatePicker } from '../common/DatePicker';
+import { HeartRateContextFields } from '../common/HeartRateContextFields';
+import { QuickSymptomsField } from '../common/QuickSymptomsField';
 import { StatusBadge } from '../common/StatusBadge';
-import { SymptomChips } from '../common/SymptomChips';
 import { TimePicker } from '../common/TimePicker';
 import { getPastelRowClasses, HighlightedNumber } from './VitalRowStyles';
 
@@ -34,20 +38,26 @@ interface BloodPressureModuleProps {
   profile: PatientProfile;
   entries: BloodPressureEntry[];
   aiAnalyzingId: string | null;
+  getLinkedHeartRate?: (recordId: string) => HeartRateEntry | undefined;
   onAdd: (payload: NewBpPayload) => Promise<void>;
   onUpdate: (id: string, payload: NewBpPayload) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  onCreateCustomSymptom?: (
+    label: string,
+    sourceModule: VitalModuleTab
+  ) => Promise<string | undefined>;
 }
 
 export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
   profile,
   entries,
   aiAnalyzingId,
+  getLinkedHeartRate,
   onAdd,
   onUpdate,
   onDelete,
+  onCreateCustomSymptom,
 }) => {
-  // États du formulaire d'ajout
   const [dateStr, setDateStr] = useState(() => format(new Date(), 'yyyy-MM-dd'));
   const [timeStr, setTimeStr] = useState(() => format(new Date(), 'HH:mm'));
   const [systolic, setSystolic] = useState('');
@@ -56,11 +66,11 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
   const [context, setContext] = useState<BloodPressureContext>('repos');
   const [symptoms, setSymptoms] = useState<QuickSymptom[]>(['ras']);
   const [customSymptomIds, setCustomSymptomIds] = useState<string[]>([]);
+  const [symptomSource, setSymptomSource] = useState<VitalModuleTab>('bp');
   const [note, setNote] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // États d'édition en ligne et de suppression dans l'historique
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDateStr, setEditDateStr] = useState('');
   const [editTimeStr, setEditTimeStr] = useState('');
@@ -76,8 +86,16 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
+  const resolveBpmForEntry = (entry: BloodPressureEntry): number | undefined => {
+    const linked = getLinkedHeartRate?.(entry.id);
+    if (linked && typeof linked.value === 'number') return linked.value;
+    if (typeof entry.heartRate === 'number') return entry.heartRate;
+    return undefined;
+  };
+
   const startEditing = (entry: BloodPressureEntry) => {
     const parsed = parseISO(entry.measuredAt);
+    const currentBpm = resolveBpmForEntry(entry);
     setEditingId(entry.id);
     setConfirmDeleteId(null);
     setEditError(null);
@@ -85,7 +103,7 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
     setEditTimeStr(format(parsed, 'HH:mm'));
     setEditSystolic(String(entry.systolic));
     setEditDiastolic(String(entry.diastolic));
-    setEditHeartRate(typeof entry.heartRate === 'number' ? String(entry.heartRate) : '');
+    setEditHeartRate(typeof currentBpm === 'number' ? String(currentBpm) : '');
     setEditContext(entry.context ?? 'repos');
     setEditSymptoms(entry.symptoms.length > 0 ? entry.symptoms : ['ras']);
     setEditCustomSymptomIds(entry.customSymptomIds ?? []);
@@ -123,6 +141,7 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
         context: editContext,
         symptoms: editSymptoms,
         customSymptomIds: editCustomSymptomIds.length > 0 ? editCustomSymptomIds : undefined,
+        symptomSource: 'bp',
         note: editNote.trim() || undefined,
       });
       setEditingId(null);
@@ -158,6 +177,7 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
         context,
         symptoms,
         customSymptomIds: customSymptomIds.length > 0 ? customSymptomIds : undefined,
+        symptomSource,
         note: note.trim() || undefined,
       });
 
@@ -166,6 +186,7 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
       setHeartRate('');
       setSymptoms(['ras']);
       setCustomSymptomIds([]);
+      setSymptomSource('bp');
       setNote('');
       setDateStr(format(new Date(), 'yyyy-MM-dd'));
       setTimeStr(format(new Date(), 'HH:mm'));
@@ -178,7 +199,6 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* En-tête du module avec rappel discret de la cible personnalisée */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-rose-50 text-rose-600 dark:bg-rose-950/60 dark:text-rose-400">
@@ -195,7 +215,7 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
                 {profile.thresholds.diastolic.greenMin}–{profile.thresholds.diastolic.greenMax}{' '}
                 mmHg
               </span>{' '}
-              • Pouls (opt.){' '}
+              • Pouls (optionnel){' '}
               <span className="font-medium text-emerald-700 dark:text-emerald-400">
                 {profile.thresholds.heartRate.greenMin}–{profile.thresholds.heartRate.greenMax} BPM
               </span>
@@ -204,12 +224,10 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
         </div>
       </div>
 
-      {/* Formulaire de saisie rapide */}
       <form
         onSubmit={handleSubmit}
         className="space-y-3 rounded-xl border border-slate-200/90 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-800/40"
       >
-        {/* Ligne principale : Date + Heure + SYS* + DIA* + Pouls (optionnel) + Contexte + Bouton "+" */}
         <div className="flex flex-wrap items-center gap-2">
           <DatePicker value={dateStr} onChange={setDateStr} />
           <TimePicker value={timeStr} onChange={setTimeStr} />
@@ -239,31 +257,14 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
             <span className="text-[11px] font-medium text-slate-500">mmHg</span>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            <input
-              type="number"
-              inputMode="numeric"
-              placeholder="Pouls (opt.)"
-              aria-label="Pouls en BPM (optionnel)"
-              value={heartRate}
-              onChange={(e) => setHeartRate(e.target.value)}
-              className="h-10 w-[92px] rounded-lg border border-slate-200 bg-white px-2.5 text-center text-sm font-semibold tabular-nums text-slate-900 shadow-sm placeholder:text-xs placeholder:font-normal focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/25 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-            />
-            <span className="text-[11px] font-medium text-slate-500">BPM</span>
-          </div>
-
-          <select
-            value={context}
-            aria-label="Contexte de la prise"
-            onChange={(e) => setContext(e.target.value as BloodPressureContext)}
-            className="h-10 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 shadow-sm focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-          >
-            {(Object.keys(BP_CONTEXT_LABELS) as BloodPressureContext[]).map((ctx) => (
-              <option key={ctx} value={ctx}>
-                {BP_CONTEXT_LABELS[ctx]}
-              </option>
-            ))}
-          </select>
+          <HeartRateContextFields
+            heartRate={heartRate}
+            onHeartRateChange={setHeartRate}
+            context={context}
+            onContextChange={setContext}
+            source="blood_pressure"
+            variant="create"
+          />
 
           <button
             type="submit"
@@ -277,26 +278,22 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
           </button>
         </div>
 
-        {/* Sous la ligne : Chips de symptômes rapides + Note optionnelle */}
-        <div className="space-y-2 pt-1">
-          <SymptomChips
-            selected={symptoms}
-            selectedCustomIds={customSymptomIds}
-            customCatalog={profile.customSymptoms}
-            onChange={(nextSymp, nextCustom) => {
-              setSymptoms(nextSymp);
-              setCustomSymptomIds(nextCustom);
-            }}
-          />
-
-          <input
-            type="text"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder="Note ou ressenti optionnel (ex. au lever du fauteuil, après marche…)"
-            className="h-9 w-full rounded-lg border border-slate-200/90 bg-white px-3 text-xs text-slate-800 placeholder:text-slate-400 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-          />
-        </div>
+        <QuickSymptomsField
+          sourceModule="bp"
+          symptoms={symptoms}
+          customSymptomIds={customSymptomIds}
+          note={note}
+          customCatalog={profile.customSymptoms}
+          variant="create"
+          placeholder="Note, ressenti (ex. au lever du fauteuil…) ou nouveau symptôme…"
+          onCreateCustomSymptom={onCreateCustomSymptom}
+          onChange={(payload) => {
+            setSymptomSource(payload.sourceModule);
+            setSymptoms(payload.symptoms);
+            setCustomSymptomIds(payload.customSymptomIds);
+            setNote(payload.note);
+          }}
+        />
 
         {formError && (
           <p className="rounded-lg bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
@@ -305,7 +302,6 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
         )}
       </form>
 
-      {/* Historique chronologique inversé */}
       <div className="space-y-2.5">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -328,6 +324,11 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
                 profile.customSymptoms
               );
               const isAnalyzing = aiAnalyzingId === entry.id;
+              const effectiveBpm = resolveBpmForEntry(entry);
+              const bpmFieldStatus =
+                typeof effectiveBpm === 'number'
+                  ? evaluateHeartRateField(effectiveBpm, profile.thresholds)
+                  : undefined;
 
               if (isEditingThis) {
                 return (
@@ -379,49 +380,30 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
                         <span className="text-[11px] font-medium text-slate-500">mmHg</span>
                       </div>
 
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="number"
-                          inputMode="numeric"
-                          placeholder="Pouls (opt.)"
-                          aria-label="Modifier pouls (BPM, optionnel)"
-                          value={editHeartRate}
-                          onChange={(e) => setEditHeartRate(e.target.value)}
-                          className="h-10 w-[88px] rounded-lg border border-slate-300 bg-white px-2 text-center text-sm font-semibold tabular-nums text-slate-900 placeholder:text-xs placeholder:font-normal focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                        />
-                        <span className="text-[11px] font-medium text-slate-500">BPM</span>
-                      </div>
-
-                      <select
-                        value={editContext}
-                        aria-label="Modifier le contexte"
-                        onChange={(e) => setEditContext(e.target.value as BloodPressureContext)}
-                        className="h-10 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                      >
-                        {(Object.keys(BP_CONTEXT_LABELS) as BloodPressureContext[]).map((ctx) => (
-                          <option key={ctx} value={ctx}>
-                            {BP_CONTEXT_LABELS[ctx]}
-                          </option>
-                        ))}
-                      </select>
+                      <HeartRateContextFields
+                        heartRate={editHeartRate}
+                        onHeartRateChange={setEditHeartRate}
+                        context={editContext}
+                        onContextChange={setEditContext}
+                        source="blood_pressure"
+                        variant="edit"
+                      />
                     </div>
 
-                    <SymptomChips
-                      selected={editSymptoms}
-                      selectedCustomIds={editCustomSymptomIds}
+                    <QuickSymptomsField
+                      sourceModule="bp"
+                      symptoms={editSymptoms}
+                      customSymptomIds={editCustomSymptomIds}
+                      note={editNote}
                       customCatalog={profile.customSymptoms}
-                      onChange={(nextSymp, nextCustom) => {
-                        setEditSymptoms(nextSymp);
-                        setEditCustomSymptomIds(nextCustom);
+                      variant="edit"
+                      placeholder="Note, ressenti ou nouveau symptôme…"
+                      onCreateCustomSymptom={onCreateCustomSymptom}
+                      onChange={(payload) => {
+                        setEditSymptoms(payload.symptoms);
+                        setEditCustomSymptomIds(payload.customSymptomIds);
+                        setEditNote(payload.note);
                       }}
-                    />
-
-                    <input
-                      type="text"
-                      value={editNote}
-                      onChange={(e) => setEditNote(e.target.value)}
-                      placeholder="Note ou ressenti optionnel…"
-                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-800 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                     />
 
                     {editError && (
@@ -463,7 +445,6 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
                   )}`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    {/* Valeurs avec mise en évidence individuelle des seuls chiffres hors zone verte */}
                     <div className="flex flex-wrap items-center gap-1.5 text-base">
                       <HighlightedNumber
                         value={entry.systolic}
@@ -475,13 +456,13 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
                         unit="mmHg"
                         status={entry.fieldStatuses.diastolic}
                       />
-                      {typeof entry.heartRate === 'number' && (
+                      {typeof effectiveBpm === 'number' && (
                         <>
                           <span className="mx-1 text-slate-400">•</span>
                           <HighlightedNumber
-                            value={entry.heartRate}
+                            value={effectiveBpm}
                             unit="bpm"
-                            status={entry.fieldStatuses.heartRate ?? 'green'}
+                            status={bpmFieldStatus ?? entry.fieldStatuses.heartRate ?? 'green'}
                           />
                         </>
                       )}
@@ -534,7 +515,6 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
                     </div>
                   </div>
 
-                  {/* Métadonnées : Date/Heure, contexte, symptômes */}
                   <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
                     <span className="font-medium tabular-nums">
                       {formatSwissDateTime(entry.measuredAt)}
@@ -557,7 +537,6 @@ export const BloodPressureModule: React.FC<BloodPressureModuleProps> = ({
                     </p>
                   )}
 
-                  {/* Synthèse clinique / IA */}
                   {(entry.aiAnalysis || isAnalyzing) && (
                     <div className="mt-2 rounded-lg border border-white/70 bg-white/75 px-2.5 py-2 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-900/65 dark:text-slate-300">
                       {isAnalyzing ? (

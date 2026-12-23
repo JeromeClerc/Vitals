@@ -14,25 +14,35 @@ import {
   X,
 } from 'lucide-react';
 import type { NewVitalPayload } from '../../hooks/useVitals';
-import { detectRapidWeightGain } from '../../services/evaluationEngine';
+import {
+  detectRapidWeightGain,
+  evaluateHeartRateField,
+  evaluateThreshold,
+} from '../../services/evaluationEngine';
 import type {
+  BloodPressureContext,
+  HeartRateEntry,
   PatientProfile,
   QuickSymptom,
+  StatusLevel,
   VitalEntry,
+  VitalModuleTab,
   VitalType,
   VitalUnit,
 } from '../../types';
 import {
+  BP_CONTEXT_LABELS,
   combineDateAndTimeToIso,
   formatSymptomsList,
   formatSwissDate,
   formatSwissDateTime,
   GLUCOSE_CONTEXT_LABELS,
 } from '../../utils/formatters';
-import { validateVitalInput } from '../../utils/validators';
+import { validateHeartRateInput, validateVitalInput } from '../../utils/validators';
 import { DatePicker } from '../common/DatePicker';
+import { HeartRateContextFields } from '../common/HeartRateContextFields';
+import { QuickSymptomsField } from '../common/QuickSymptomsField';
 import { StatusBadge } from '../common/StatusBadge';
-import { SymptomChips } from '../common/SymptomChips';
 import { TimePicker } from '../common/TimePicker';
 import { getPastelRowClasses, HighlightedNumber } from './VitalRowStyles';
 
@@ -41,9 +51,14 @@ interface SingleVitalModuleProps {
   profile: PatientProfile;
   allVitalEntries: VitalEntry[];
   aiAnalyzingId: string | null;
+  getLinkedHeartRate?: (recordId: string) => HeartRateEntry | undefined;
   onAdd: (payload: NewVitalPayload) => Promise<void>;
   onUpdate: (id: string, payload: NewVitalPayload) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  onCreateCustomSymptom?: (
+    label: string,
+    sourceModule: VitalModuleTab
+  ) => Promise<string | undefined>;
 }
 
 export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
@@ -51,25 +66,31 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
   profile,
   allVitalEntries,
   aiAnalyzingId,
+  getLinkedHeartRate,
   onAdd,
   onUpdate,
   onDelete,
+  onCreateCustomSymptom,
 }) => {
   const [dateStr, setDateStr] = useState(() => format(new Date(), 'yyyy-MM-dd'));
   const [timeStr, setTimeStr] = useState(() => format(new Date(), 'HH:mm'));
   const [valueStr, setValueStr] = useState('');
+  const [spo2HeartRateStr, setSpo2HeartRateStr] = useState('');
+  const [spo2Context, setSpo2Context] = useState<BloodPressureContext>('repos');
   const [glucoseContext, setGlucoseContext] = useState<'a_jeun' | 'post_prandial'>('a_jeun');
   const [symptoms, setSymptoms] = useState<QuickSymptom[]>(['ras']);
   const [customSymptomIds, setCustomSymptomIds] = useState<string[]>([]);
+  const [symptomSource, setSymptomSource] = useState<VitalModuleTab>(type);
   const [note, setNote] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // États d'édition en ligne
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDateStr, setEditDateStr] = useState('');
   const [editTimeStr, setEditTimeStr] = useState('');
   const [editValueStr, setEditValueStr] = useState('');
+  const [editSpo2HeartRateStr, setEditSpo2HeartRateStr] = useState('');
+  const [editSpo2Context, setEditSpo2Context] = useState<BloodPressureContext>('repos');
   const [editUnit, setEditUnit] = useState<VitalUnit>('mmol/L');
   const [editGlucoseContext, setEditGlucoseContext] = useState<'a_jeun' | 'post_prandial'>(
     'a_jeun'
@@ -82,12 +103,14 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  // Réinitialiser l'édition en cours lorsqu'on change d'onglet de constante
   useEffect(() => {
     setEditingId(null);
     setEditError(null);
     setConfirmDeleteId(null);
     setFormError(null);
+    setSpo2HeartRateStr('');
+    setSpo2Context('repos');
+    setSymptomSource(type);
   }, [type]);
 
   const entries = useMemo(
@@ -109,11 +132,11 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
         };
       case 'spo2':
         return {
-          title: 'Saturation en oxygène (SpO2)',
+          title: 'Saturation en oxygène (SpO2) & Pouls',
           unit: '%' as VitalUnit,
           step: '1',
           placeholder: '96',
-          targetLabel: `Zone confort : ${profile.thresholds.spo2.greenMin}–${profile.thresholds.spo2.greenMax} %`,
+          targetLabel: `Zone confort SpO2 : ${profile.thresholds.spo2.greenMin}–${profile.thresholds.spo2.greenMax} % • Pouls oxymètre (optionnel) : ${profile.thresholds.heartRate.greenMin}–${profile.thresholds.heartRate.greenMax} BPM`,
           icon: Wind,
           iconColor: 'bg-teal-50 text-teal-600 dark:bg-teal-950/60 dark:text-teal-400',
         };
@@ -148,12 +171,20 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
 
   const startEditing = (entry: VitalEntry) => {
     const parsed = parseISO(entry.measuredAt);
+    const linkedHr = type === 'spo2' ? getLinkedHeartRate?.(entry.id) : undefined;
     setEditingId(entry.id);
     setConfirmDeleteId(null);
     setEditError(null);
     setEditDateStr(format(parsed, 'yyyy-MM-dd'));
     setEditTimeStr(format(parsed, 'HH:mm'));
     setEditValueStr(String(entry.value));
+    setEditSpo2HeartRateStr(linkedHr ? String(linkedHr.value) : '');
+    const rawSpo2Ctx = entry.context ?? linkedHr?.context;
+    setEditSpo2Context(
+      rawSpo2Ctx && rawSpo2Ctx in BP_CONTEXT_LABELS
+        ? (rawSpo2Ctx as BloodPressureContext)
+        : 'repos'
+    );
     setEditUnit(entry.unit);
     setEditGlucoseContext(entry.context === 'post_prandial' ? 'post_prandial' : 'a_jeun');
     setEditSymptoms(entry.symptoms.length > 0 ? entry.symptoms : ['ras']);
@@ -179,6 +210,16 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
       return;
     }
 
+    let hrNum: number | undefined;
+    if (type === 'spo2' && editSpo2HeartRateStr.trim() !== '') {
+      hrNum = Number(editSpo2HeartRateStr.trim());
+      const hrErr = validateHeartRateInput(hrNum);
+      if (hrErr) {
+        setEditError(hrErr);
+        return;
+      }
+    }
+
     setUpdating(true);
     try {
       await onUpdate(editingId, {
@@ -186,9 +227,16 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
         measuredAt: combineDateAndTimeToIso(editDateStr, editTimeStr),
         value: Number(parsed.toFixed(type === 'spo2' ? 0 : 2)),
         unit: unitToUse,
-        context: type === 'glucose' ? editGlucoseContext : undefined,
+        heartRate: type === 'spo2' && hrNum !== undefined ? Math.round(hrNum) : undefined,
+        context:
+          type === 'glucose'
+            ? editGlucoseContext
+            : type === 'spo2'
+              ? editSpo2Context
+              : undefined,
         symptoms: editSymptoms,
         customSymptomIds: editCustomSymptomIds.length > 0 ? editCustomSymptomIds : undefined,
+        symptomSource: type,
         note: editNote.trim() || undefined,
       });
       setEditingId(null);
@@ -210,6 +258,16 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
       return;
     }
 
+    let hrNum: number | undefined;
+    if (type === 'spo2' && spo2HeartRateStr.trim() !== '') {
+      hrNum = Number(spo2HeartRateStr.trim());
+      const hrErr = validateHeartRateInput(hrNum);
+      if (hrErr) {
+        setFormError(hrErr);
+        return;
+      }
+    }
+
     setSaving(true);
     try {
       await onAdd({
@@ -217,15 +275,25 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
         measuredAt: combineDateAndTimeToIso(dateStr, timeStr),
         value: Number(parsed.toFixed(type === 'spo2' ? 0 : 2)),
         unit: config.unit,
-        context: type === 'glucose' ? glucoseContext : undefined,
+        heartRate: type === 'spo2' && hrNum !== undefined ? Math.round(hrNum) : undefined,
+        context:
+          type === 'glucose'
+            ? glucoseContext
+            : type === 'spo2'
+              ? spo2Context
+              : undefined,
         symptoms,
         customSymptomIds: customSymptomIds.length > 0 ? customSymptomIds : undefined,
+        symptomSource,
         note: note.trim() || undefined,
       });
 
       setValueStr('');
+      setSpo2HeartRateStr('');
+      setSpo2Context('repos');
       setSymptoms(['ras']);
       setCustomSymptomIds([]);
+      setSymptomSource(type);
       setNote('');
       setDateStr(format(new Date(), 'yyyy-MM-dd'));
       setTimeStr(format(new Date(), 'HH:mm'));
@@ -238,7 +306,6 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* En-tête du module */}
       <div className="flex items-center gap-2.5">
         <span className={`flex h-8 w-8 items-center justify-center rounded-lg ${config.iconColor}`}>
           <Icon className="h-4 w-4" />
@@ -249,7 +316,6 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
         </div>
       </div>
 
-      {/* Ligne de saisie */}
       <form
         onSubmit={handleSubmit}
         className="space-y-3 rounded-xl border border-slate-200/90 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-800/40"
@@ -274,6 +340,17 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
               {config.unit}
             </span>
           </div>
+
+          {type === 'spo2' && (
+            <HeartRateContextFields
+              heartRate={spo2HeartRateStr}
+              onHeartRateChange={setSpo2HeartRateStr}
+              context={spo2Context}
+              onContextChange={setSpo2Context}
+              source="spo2"
+              variant="create"
+            />
+          )}
 
           {type === 'glucose' && (
             <div
@@ -317,26 +394,22 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
           </button>
         </div>
 
-        {/* Symptômes rapides + note libre */}
-        <div className="space-y-2 pt-1">
-          <SymptomChips
-            selected={symptoms}
-            selectedCustomIds={customSymptomIds}
-            customCatalog={profile.customSymptoms}
-            onChange={(nextSymp, nextCustom) => {
-              setSymptoms(nextSymp);
-              setCustomSymptomIds(nextCustom);
-            }}
-          />
-
-          <input
-            type="text"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder="Note ou contexte optionnel…"
-            className="h-9 w-full rounded-lg border border-slate-200/90 bg-white px-3 text-xs text-slate-800 placeholder:text-slate-400 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-          />
-        </div>
+        <QuickSymptomsField
+          sourceModule={type}
+          symptoms={symptoms}
+          customSymptomIds={customSymptomIds}
+          note={note}
+          customCatalog={profile.customSymptoms}
+          variant="create"
+          placeholder="Note, contexte ou nouveau symptôme…"
+          onCreateCustomSymptom={onCreateCustomSymptom}
+          onChange={(payload) => {
+            setSymptomSource(payload.sourceModule);
+            setSymptoms(payload.symptoms);
+            setCustomSymptomIds(payload.customSymptomIds);
+            setNote(payload.note);
+          }}
+        />
 
         {formError && (
           <p className="rounded-lg bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
@@ -345,7 +418,6 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
         )}
       </form>
 
-      {/* Historique chronologique inversé */}
       <div className="space-y-2.5">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -368,6 +440,7 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
                 profile.customSymptoms
               );
               const isAnalyzing = aiAnalyzingId === entry.id;
+              const linkedHr = type === 'spo2' ? getLinkedHeartRate?.(entry.id) : undefined;
 
               if (isEditingThis) {
                 return (
@@ -410,6 +483,17 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
                         </span>
                       </div>
 
+                      {type === 'spo2' && (
+                        <HeartRateContextFields
+                          heartRate={editSpo2HeartRateStr}
+                          onHeartRateChange={setEditSpo2HeartRateStr}
+                          context={editSpo2Context}
+                          onContextChange={setEditSpo2Context}
+                          source="spo2"
+                          variant="edit"
+                        />
+                      )}
+
                       {type === 'glucose' && (
                         <div
                           className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-800"
@@ -442,22 +526,20 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
                       )}
                     </div>
 
-                    <SymptomChips
-                      selected={editSymptoms}
-                      selectedCustomIds={editCustomSymptomIds}
+                    <QuickSymptomsField
+                      sourceModule={type}
+                      symptoms={editSymptoms}
+                      customSymptomIds={editCustomSymptomIds}
+                      note={editNote}
                       customCatalog={profile.customSymptoms}
-                      onChange={(nextSymp, nextCustom) => {
-                        setEditSymptoms(nextSymp);
-                        setEditCustomSymptomIds(nextCustom);
+                      variant="edit"
+                      placeholder="Note, contexte ou nouveau symptôme…"
+                      onCreateCustomSymptom={onCreateCustomSymptom}
+                      onChange={(payload) => {
+                        setEditSymptoms(payload.symptoms);
+                        setEditCustomSymptomIds(payload.customSymptomIds);
+                        setEditNote(payload.note);
                       }}
-                    />
-
-                    <input
-                      type="text"
-                      value={editNote}
-                      onChange={(e) => setEditNote(e.target.value)}
-                      placeholder="Note ou contexte optionnel…"
-                      className="h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-800 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                     />
 
                     {editError && (
@@ -502,16 +584,40 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
                     )
                   : null;
 
-              const valueIsOutOfGreen =
-                entry.status !== 'green' &&
-                !(
-                  entry.symptoms.some((s) =>
-                    ['vaseuse_vertige', 'essoufflement', 'douleur'].includes(s)
-                  ) &&
-                  type !== 'weight' &&
-                  entry.value >= profile.thresholds[type].greenMin &&
-                  entry.value <= profile.thresholds[type].greenMax
+              // Statut individuel du chiffre principal (sans confondre avec un BPM lié ou un symptôme critique)
+              let primaryNumberStatus: StatusLevel = entry.status;
+              if (type === 'spo2') {
+                primaryNumberStatus = evaluateThreshold(entry.value, profile.thresholds.spo2);
+              } else if (type === 'temperature') {
+                primaryNumberStatus = evaluateThreshold(
+                  entry.value,
+                  profile.thresholds.temperature
                 );
+              } else if (type === 'glucose') {
+                const normVal =
+                  entry.unit === profile.glucoseUnit
+                    ? entry.value
+                    : entry.unit === 'g/L'
+                      ? Number((entry.value / 0.18).toFixed(2))
+                      : Number((entry.value * 0.18).toFixed(2));
+                primaryNumberStatus = evaluateThreshold(normVal, profile.thresholds.glucose);
+              } else if (type === 'weight') {
+                const hasCritSymp = entry.symptoms.some((s) =>
+                  ['vaseuse_vertige', 'essoufflement', 'douleur'].includes(s)
+                );
+                if (
+                  hasCritSymp &&
+                  !weightTrend?.hasRapidGain &&
+                  Math.abs(weightTrend?.deltaFromRefKg ?? 0) <=
+                    profile.weightAlertRules.acceptableDeltaKg
+                ) {
+                  primaryNumberStatus = 'green';
+                }
+              }
+
+              const linkedHrFieldStatus: StatusLevel | undefined = linkedHr
+                ? evaluateHeartRateField(linkedHr.value, profile.thresholds)
+                : undefined;
 
               return (
                 <article
@@ -525,8 +631,19 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
                       <HighlightedNumber
                         value={entry.value}
                         unit={entry.unit}
-                        status={valueIsOutOfGreen ? entry.status : 'green'}
+                        status={primaryNumberStatus}
                       />
+
+                      {type === 'spo2' && linkedHr && (
+                        <>
+                          <span className="text-slate-400">•</span>
+                          <HighlightedNumber
+                            value={linkedHr.value}
+                            unit="bpm"
+                            status={linkedHrFieldStatus ?? 'green'}
+                          />
+                        </>
+                      )}
 
                       {type === 'glucose' && entry.context && (
                         <span className="rounded-md bg-white/85 px-2 py-0.5 text-xs font-medium text-slate-700 ring-1 ring-slate-200/80 dark:bg-slate-800 dark:text-slate-200 dark:ring-slate-700">
@@ -614,6 +731,15 @@ export const SingleVitalModule: React.FC<SingleVitalModuleProps> = ({
                     <span className="font-medium tabular-nums">
                       {formatSwissDateTime(entry.measuredAt)}
                     </span>
+                    {type === 'spo2' && (entry.context || linkedHr?.context) && (
+                      <span className="rounded bg-white/80 px-1.5 py-0.5 text-[11px] font-medium text-slate-700 dark:bg-slate-800/80 dark:text-slate-300">
+                        {BP_CONTEXT_LABELS[
+                          (entry.context ?? linkedHr?.context) as BloodPressureContext
+                        ] ??
+                          entry.context ??
+                          linkedHr?.context}
+                      </span>
+                    )}
                     {symptomsText !== 'RAS' && (
                       <span className="rounded bg-amber-100/90 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900 dark:bg-amber-900/60 dark:text-amber-200">
                         Symptômes : {symptomsText}

@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { createDefaultPatientProfile } from '../config/defaultPatient';
-import type { BloodPressureEntry, VitalEntry } from '../types';
+import type { BloodPressureEntry, HeartRateEntry, VitalEntry } from '../types';
 import {
+  buildCorrelatedVitalsPayload,
   buildDailyHealthOverviews,
+  buildUnifiedHeartRateSeries,
   detectRapidWeightGain,
   detectSystolicRapidDrop,
   evaluateBloodPressureEntry,
+  evaluateHeartRate,
   evaluateThreshold,
   evaluateVitalEntry,
   recalculateAllEntries,
@@ -341,5 +344,142 @@ describe('evaluationEngine — Moteur déterministe & tendances', () => {
     );
     expect(evalBeforeRef.status).toBe('green');
     expect(evalBeforeRef.aiNote).toContain('antérieure');
+  });
+
+  it('évalue evaluateHeartRate et applique la règle déterministe de croisement SpO₂ + BPM', () => {
+    // 1. evaluateHeartRate seul + symptôme critique
+    expect(evaluateHeartRate(76, profile.thresholds, ['ras'])).toBe('green');
+    expect(evaluateHeartRate(104, profile.thresholds, ['ras'])).toBe('orange');
+    expect(evaluateHeartRate(118, profile.thresholds, ['ras'])).toBe('red');
+    expect(evaluateHeartRate(74, profile.thresholds, ['essoufflement'])).toBe('orange');
+
+    // 2. SpO2 orange (92 %) + BPM lié élevé (104 bpm) -> signale une compensation cardiaque possible
+    const spo2Comp = evaluateVitalEntry(
+      {
+        id: 'spo2-comp-1',
+        type: 'spo2',
+        measuredAt: '2026-12-22T10:00:00.000Z',
+        value: 92,
+        unit: '%',
+        symptoms: ['ras'],
+      },
+      profile,
+      [],
+      104
+    );
+    expect(spo2Comp.status).toBe('orange');
+    expect(spo2Comp.aiNote).toContain('compensation cardiaque possible face à une baisse de SpO₂');
+
+    // 3. SpO2 < 90 % (88 %) -> maintient systématiquement le déclenchement déterministe 'red' (Avis médical)
+    const spo2CriticalWithHighHr = evaluateVitalEntry(
+      {
+        id: 'spo2-crit-1',
+        type: 'spo2',
+        measuredAt: '2026-12-22T10:15:00.000Z',
+        value: 88,
+        unit: '%',
+        symptoms: ['ras'],
+      },
+      profile,
+      [],
+      106
+    );
+    expect(spo2CriticalWithHighHr.status).toBe('red');
+    expect(spo2CriticalWithHighHr.aiNote).toContain('compensation cardiaque possible');
+
+    const spo2CriticalWithCalmHr = evaluateVitalEntry(
+      {
+        id: 'spo2-crit-2',
+        type: 'spo2',
+        measuredAt: '2026-12-22T10:20:00.000Z',
+        value: 88,
+        unit: '%',
+        symptoms: ['ras'],
+      },
+      profile,
+      [],
+      72
+    );
+    expect(spo2CriticalWithCalmHr.status).toBe('red');
+  });
+
+  it('unifie sans doublon la série heart_rate avec l’historique legacy et assemble buildCorrelatedVitalsPayload', () => {
+    const bpList: BloodPressureEntry[] = [
+      {
+        id: 'bp-migrated',
+        measuredAt: '2026-12-20T08:00:00.000Z',
+        systolic: 132,
+        diastolic: 78,
+        heartRate: 76, // Legacy conservé sur le doc
+        symptoms: ['ras'],
+        fieldStatuses: { systolic: 'green', diastolic: 'green', heartRate: 'green' },
+        globalStatus: 'green',
+      },
+      {
+        id: 'bp-legacy-only',
+        measuredAt: '2026-12-19T08:00:00.000Z',
+        systolic: 135,
+        diastolic: 80,
+        heartRate: 79, // Pas encore migré dans heart_rate
+        symptoms: ['ras'],
+        fieldStatuses: { systolic: 'green', diastolic: 'green', heartRate: 'green' },
+        globalStatus: 'green',
+      },
+    ];
+
+    const spo2List: VitalEntry[] = [
+      {
+        id: 'spo2-1',
+        type: 'spo2',
+        measuredAt: '2026-12-21T18:00:00.000Z',
+        value: 92,
+        unit: '%',
+        symptoms: ['ras'],
+        status: 'orange',
+      },
+    ];
+
+    const hrList: HeartRateEntry[] = [
+      {
+        id: 'migrated_bp_bp-migrated',
+        measuredAt: '2026-12-20T08:00:00.000Z',
+        value: 76,
+        source: 'blood_pressure',
+        linkedRecordId: 'bp-migrated',
+        symptoms: ['ras'],
+        status: 'green',
+      },
+      {
+        id: 'hr_spo2_spo2-1',
+        measuredAt: '2026-12-21T18:00:00.000Z',
+        value: 103,
+        source: 'spo2',
+        linkedRecordId: 'spo2-1',
+        symptoms: ['ras'],
+        status: 'orange',
+      },
+      {
+        id: 'hr_manual_1',
+        measuredAt: '2026-12-22T09:00:00.000Z',
+        value: 72,
+        source: 'manual',
+        linkedRecordId: null,
+        symptoms: ['ras'],
+        status: 'green',
+      },
+    ];
+
+    const unified = buildUnifiedHeartRateSeries(hrList, bpList, profile);
+    // 3 entrées dans heart_rate + 1 legacy non migrée = 4 (aucun doublon pour bp-migrated)
+    expect(unified).toHaveLength(4);
+
+    const correlated = buildCorrelatedVitalsPayload(bpList, spo2List, hrList, profile);
+    expect(correlated.spo2Correlations).toHaveLength(1);
+    expect(correlated.spo2Correlations[0].heartRateBpm).toBe(103);
+    expect(correlated.spo2Correlations[0].possibleCardiacCompensation).toBe(true);
+    expect(correlated.bpCorrelations).toHaveLength(2);
+    expect(correlated.isolatedHeartRates).toHaveLength(1);
+    expect(correlated.isolatedHeartRates[0].source).toBe('manual');
+    expect(correlated.heartRateTrendSummary.count).toBe(4);
   });
 });

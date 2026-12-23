@@ -113,6 +113,7 @@ export interface BloodPressureEntry {
   context?: BloodPressureContext;
   symptoms: QuickSymptom[];
   customSymptomIds?: string[];
+  symptomSource?: VitalModuleTab;
   note?: string;
   fieldStatuses: {
     systolic: StatusLevel;
@@ -128,6 +129,22 @@ export interface BloodPressureEntry {
   };
 }
 
+export type HeartRateSource = 'blood_pressure' | 'spo2' | 'manual';
+
+export interface HeartRateEntry {
+  id: string;
+  measuredAt: string; // ISO 8601 (identique à la mesure parente si liée)
+  value: number; // BPM
+  source: HeartRateSource;
+  linkedRecordId: string | null; // ID du doc BloodPressureEntry ou VitalEntry (spo2)
+  context?: 'repos' | 'apres_effort' | 'apres_medicament' | 'symptomes' | string;
+  symptoms: QuickSymptom[];
+  customSymptomIds?: string[];
+  symptomSource?: VitalModuleTab;
+  note?: string;
+  status: StatusLevel; // évalué via PatientProfile.thresholds.heartRate
+}
+
 export type VitalType = 'weight' | 'glucose' | 'spo2' | 'temperature';
 export type VitalUnit = 'kg' | 'mmol/L' | 'g/L' | '%' | '°C';
 
@@ -140,6 +157,7 @@ export interface VitalEntry {
   context?: 'a_jeun' | 'post_prandial' | string;
   symptoms: QuickSymptom[];
   customSymptomIds?: string[];
+  symptomSource?: VitalModuleTab;
   note?: string;
   status: StatusLevel;
   aiNote?: string;
@@ -156,8 +174,8 @@ export interface DailyHealthOverview {
 
 export type VitalModuleTab = 'bp' | 'glucose' | 'spo2' | 'temperature' | 'weight';
 export type RightPanelTab = 'overview' | 'stats';
-export type MobileNavTab = 'overview' | 'bp' | 'glucose' | 'spo2' | 'more';
-export type MoreSubTab = 'temperature' | 'weight' | 'stats';
+export type MobileNavTab = 'home' | 'bp' | 'spo2' | 'glucose' | 'temperature' | 'weight';
+export type MobileDashboardSlide = 'overview' | 'stats' | 'weekly';
 
 export type PeriodPreset = '7d' | '30d' | '3m' | '1y' | 'all' | 'custom';
 

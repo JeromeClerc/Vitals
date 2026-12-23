@@ -96,6 +96,49 @@ service cloud.firestore {
           && isValidStatus(request.resource.data.status);
         allow delete: if isOwner(userId);
       }
+
+      // 5. Paramètres de notifications de rupture de stock médicaments
+      match /settings/medicationNotifications {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && request.resource.data.enabled is bool
+          && request.resource.data.email is string
+          && request.resource.data.alertDaysBeforeRunout is number
+          && request.resource.data.alertDaysBeforeRunout >= 1
+          && request.resource.data.alertDaysBeforeRunout <= 30
+          && request.resource.data.reserveLowThreshold is number
+          && request.resource.data.reserveLowThreshold >= 1
+          && request.resource.data.reserveLowThreshold <= 100;
+        allow delete: if false;
+      }
+
+      // 6. Ordonnances médicales et stocks de médicaments
+      match /prescriptions/{prescriptionId} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && request.resource.data.id == prescriptionId
+          && request.resource.data.medecin is string
+          && request.resource.data.date_emission is string
+          && request.resource.data.portee is string
+          && request.resource.data.status in ['active', 'archived']
+          && request.resource.data.medicaments is list;
+        allow delete: if isOwner(userId);
+      }
+
+      // 7. Journal horodaté des prises de médicaments (Semainier)
+      match /medicationIntakes/{intakeId} {
+        allow read: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && request.resource.data.id == intakeId
+          && request.resource.data.prescriptionId is string
+          && request.resource.data.medicationId is string
+          && request.resource.data.date is string
+          && request.resource.data.moment in ['matin', 'midi', 'soir', 'coucher']
+          && request.resource.data.quantite is number
+          && request.resource.data.quantite > 0
+          && request.resource.data.takenAt is string;
+        allow delete: if isOwner(userId);
+      }
     }
 
     // Refuser tout accès non explicitement autorisé

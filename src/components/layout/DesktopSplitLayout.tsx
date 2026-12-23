@@ -16,6 +16,7 @@ interface DesktopSplitLayoutProps {
   activeRightTab: RightPanelTab;
   onSelectRightTab: (tab: RightPanelTab) => void;
   leftContent: React.ReactNode;
+  topRightContent: React.ReactNode;
   rightContent: React.ReactNode;
 }
 
@@ -32,9 +33,11 @@ const LEFT_TABS: Array<{
 ];
 
 /**
- * Mise en page Tablette & Desktop (>= 768px) divisée en deux (50% / 50%) :
- * - Gauche : onglets des 5 modules de saisie & historique
- * - Droite : onglets basculant entre « État général du jour » et « Statistiques »
+ * Mise en page Tablette & Desktop (>= 768px) :
+ * - Colonne gauche (50%) : onglets des 5 modules de saisie & historique
+ * - Colonne droite (50%) divisée verticalement en 50% / 50% :
+ *   - Haut (50%) : Module Semainier
+ *   - Bas (50%) : État général du jour et Statistiques
  */
 export const DesktopSplitLayout: React.FC<DesktopSplitLayoutProps> = ({
   activeLeftTab,
@@ -42,6 +45,7 @@ export const DesktopSplitLayout: React.FC<DesktopSplitLayoutProps> = ({
   activeRightTab,
   onSelectRightTab,
   leftContent,
+  topRightContent,
   rightContent,
 }) => {
   return (
@@ -72,44 +76,52 @@ export const DesktopSplitLayout: React.FC<DesktopSplitLayoutProps> = ({
         <div className="flex-1 p-4 lg:p-5">{leftContent}</div>
       </section>
 
-      {/* COLONNE DROITE (50%) : État général du jour & Statistiques */}
-      <section className="flex min-w-0 flex-col rounded-2xl border border-slate-200/90 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center justify-between border-b border-slate-200/80 bg-slate-50/70 p-2 rounded-t-2xl dark:border-slate-800 dark:bg-slate-900/60">
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => onSelectRightTab('overview')}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition lg:text-sm ${
-                activeRightTab === 'overview'
-                  ? 'bg-white text-sky-700 shadow-sm ring-1 ring-slate-200 dark:bg-slate-800 dark:text-sky-300 dark:ring-slate-700'
-                  : 'text-slate-600 hover:bg-white/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/50'
-              }`}
-            >
-              <Activity className="h-4 w-4" />
-              <span>État général du jour</span>
-            </button>
+      {/* COLONNE DROITE (50%) : Divisée verticalement 50% Semainier / 50% État général & Statistiques */}
+      <div className="grid min-w-0 grid-rows-2 gap-4 md:h-[calc(100vh-7.5rem)]">
+        {/* HAUT (50%) : Semainier */}
+        <section className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex-1 overflow-y-auto p-4 lg:p-5">{topRightContent}</div>
+        </section>
 
-            <button
-              type="button"
-              onClick={() => onSelectRightTab('stats')}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition lg:text-sm ${
-                activeRightTab === 'stats'
-                  ? 'bg-white text-sky-700 shadow-sm ring-1 ring-slate-200 dark:bg-slate-800 dark:text-sky-300 dark:ring-slate-700'
-                  : 'text-slate-600 hover:bg-white/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/50'
-              }`}
-            >
-              <BarChart3 className="h-4 w-4" />
-              <span>Statistiques</span>
-            </button>
+        {/* BAS (50%) : État général du jour & Statistiques */}
+        <section className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex shrink-0 items-center justify-between border-b border-slate-200/80 bg-slate-50/70 p-2 rounded-t-2xl dark:border-slate-800 dark:bg-slate-900/60">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onSelectRightTab('overview')}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition lg:text-sm ${
+                  activeRightTab === 'overview'
+                    ? 'bg-white text-sky-700 shadow-sm ring-1 ring-slate-200 dark:bg-slate-800 dark:text-sky-300 dark:ring-slate-700'
+                    : 'text-slate-600 hover:bg-white/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/50'
+                }`}
+              >
+                <Activity className="h-4 w-4" />
+                <span>État général du jour</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onSelectRightTab('stats')}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition lg:text-sm ${
+                  activeRightTab === 'stats'
+                    ? 'bg-white text-sky-700 shadow-sm ring-1 ring-slate-200 dark:bg-slate-800 dark:text-sky-300 dark:ring-slate-700'
+                    : 'text-slate-600 hover:bg-white/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/50'
+                }`}
+              >
+                <BarChart3 className="h-4 w-4" />
+                <span>Statistiques</span>
+              </button>
+            </div>
+
+            <span className="hidden pr-2 text-[11px] font-medium text-emerald-600 xl:inline-flex items-center gap-1.5 dark:text-emerald-400">
+              <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+              Temps réel
+            </span>
           </div>
-
-          <span className="hidden pr-2 text-[11px] font-medium text-emerald-600 xl:inline-flex items-center gap-1.5 dark:text-emerald-400">
-            <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-            Temps réel
-          </span>
-        </div>
-        <div className="flex-1 p-4 lg:p-5">{rightContent}</div>
-      </section>
+          <div className="flex-1 overflow-y-auto p-4 lg:p-5">{rightContent}</div>
+        </section>
+      </div>
     </div>
   );
 };

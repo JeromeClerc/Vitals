@@ -8,10 +8,13 @@ interface HeaderProps {
   user: AppUser;
   patientFullName: string;
   isDark: boolean;
-  isSettingsOpen: boolean;
+  activeViewBadge?: string;
+  stockAlertCount?: number;
   onLogoClick: () => void;
   onToggleTheme: () => void;
   onOpenSettings: () => void;
+  onOpenPrescriptions: () => void;
+  onOpenTreatmentReport: () => void;
   onOpenPdfExport: () => void;
   onExportExcel: () => void;
   onExportCsv: () => void;
@@ -22,10 +25,13 @@ export const Header: React.FC<HeaderProps> = ({
   user,
   patientFullName,
   isDark,
-  isSettingsOpen,
+  activeViewBadge,
+  stockAlertCount = 0,
   onLogoClick,
   onToggleTheme,
   onOpenSettings,
+  onOpenPrescriptions,
+  onOpenTreatmentReport,
   onOpenPdfExport,
   onExportExcel,
   onExportCsv,
@@ -52,9 +58,9 @@ export const Header: React.FC<HeaderProps> = ({
                 <Sparkles className="h-2.5 w-2.5" />
                 {isGeminiConfigured ? 'Suivi Hybride + IA' : 'Suivi Clinique Déterministe'}
               </span>
-              {isSettingsOpen && (
+              {activeViewBadge && (
                 <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                  Profil & Réglages
+                  {activeViewBadge}
                 </span>
               )}
             </div>
@@ -68,8 +74,11 @@ export const Header: React.FC<HeaderProps> = ({
           user={user}
           patientFullName={patientFullName}
           isDark={isDark}
+          stockAlertCount={stockAlertCount}
           onToggleTheme={onToggleTheme}
           onOpenSettings={onOpenSettings}
+          onOpenPrescriptions={onOpenPrescriptions}
+          onOpenTreatmentReport={onOpenTreatmentReport}
           onOpenPdfExport={onOpenPdfExport}
           onExportExcel={onExportExcel}
           onExportCsv={onExportCsv}

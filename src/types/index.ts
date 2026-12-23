@@ -191,3 +191,148 @@ export interface AppUser {
   displayName?: string | null;
   isLocalMode?: boolean;
 }
+
+// ============================================================================
+// Modules Ordonnance, Swissmedic, Semainier, Stocks & Rapport d'observance
+// ============================================================================
+
+export type IntakeMoment = 'matin' | 'midi' | 'soir' | 'coucher';
+
+export type MedicationFrequency =
+  | 'quotidien'
+  | 'tous_les_2_jours'
+  | 'jours_specifiques'
+  | 'hebdomadaire'
+  | 'si_besoin';
+
+export interface MedicationDoseSlot {
+  moment: IntakeMoment;
+  quantite: number;
+}
+
+/**
+ * Format JSON strict retourné par l'agent IA à l'étape A (extraction ordonnance).
+ */
+export interface ExtractedMedicationDraft {
+  nom: string;
+  dosage: string;
+  forme: string;
+  quantite_boite_prescrite: number | null;
+  prises_par_jour: MedicationDoseSlot[];
+  instructions_prise: string;
+  frequence: string;
+  en_reserve: boolean;
+  duree_jours: number | null;
+}
+
+export interface ExtractedPrescriptionJson {
+  medecin: string;
+  date_emission: string; // YYYY-MM-DD
+  portee: string; // défaut "1 traitement"
+  medicaments: ExtractedMedicationDraft[];
+}
+
+/**
+ * Référentiel local Swissmedic (emballages autorisés en Suisse).
+ */
+export interface SwissmedicPackItem {
+  gtin: string; // EAN-13 / GTIN-13 (ex: 7680...)
+  authNumber?: string;
+  nom: string;
+  dosage: string;
+  forme: string;
+  taille_emballage: number;
+  unite: string;
+  titulaire?: string;
+}
+
+export interface PrescriptionMedication {
+  id: string;
+  nom: string;
+  dosage: string;
+  forme: string;
+  gtin?: string;
+  taille_emballage: number;
+  stock_initial: number;
+  stock_actuel: number;
+  prises_par_jour: MedicationDoseSlot[];
+  instructions_prise?: string;
+  frequence: MedicationFrequency;
+  /** Jours de la semaine (1 = Lundi ... 7 = Dimanche) si frequence = jours_specifiques ou hebdomadaire */
+  jours_semaine?: number[];
+  en_reserve: boolean;
+  seuil_alerte_reserve?: number;
+  duree_jours?: number | null;
+  active: boolean;
+}
+
+export type PrescriptionStatus = 'active' | 'archived';
+
+export interface Prescription {
+  id: string;
+  medecin: string;
+  date_emission: string; // YYYY-MM-DD
+  portee: string; // "1 traitement" par défaut, ou "Renouvelable N fois", etc.
+  status: PrescriptionStatus;
+  sourceFileName?: string;
+  createdAt: string; // ISO 8601
+  updatedAt: string; // ISO 8601
+  archivedAt?: string; // ISO 8601
+  medicaments: PrescriptionMedication[];
+}
+
+export interface MedicationIntakeLog {
+  id: string;
+  prescriptionId: string;
+  medicationId: string;
+  medicationName: string;
+  dosage: string;
+  date: string; // YYYY-MM-DD
+  moment: IntakeMoment;
+  quantite: number;
+  en_reserve: boolean;
+  takenAt: string; // ISO 8601 horodatage exact de la prise
+  note?: string;
+}
+
+export interface StockNotificationSettings {
+  enabled: boolean;
+  email: string;
+  /** Délai d'alerte avant rupture pour les traitements réguliers (par défaut 6 jours, J-5 à J-7) */
+  alertDaysBeforeRunout: number;
+  /** Seuil fixe par défaut pour les traitements en réserve / si besoin (ex: < 4 unités) */
+  reserveLowThreshold: number;
+  updatedAt?: string;
+}
+
+export type ObservanceLevel =
+  | 'Traitement bien pris'
+  | 'Pris avec quelques écarts'
+  | 'Pris avec beaucoup d’écarts'
+  | 'Mal pris ou pas pris du tout';
+
+export interface DetailedObservanceRow {
+  id: string;
+  date: string; // YYYY-MM-DD
+  moment: IntakeMoment;
+  medicationName: string;
+  dosage: string;
+  quantite: number;
+  status: 'Pris' | 'Non pris' | 'En réserve';
+  takenAt?: string; // ISO 8601
+  deviationLabel?: string;
+  instructions?: string;
+}
+
+export interface ObservanceSyntheticReport {
+  level: ObservanceLevel;
+  adherenceRatePercent: number;
+  totalExpected: number;
+  totalTaken: number;
+  summary: string;
+  attentionPoints: string[];
+  generatedAt: string;
+  periodStart: string;
+  periodEnd: string;
+  usedAi: boolean;
+}

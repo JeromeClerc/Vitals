@@ -9,12 +9,15 @@ import { DesktopSplitLayout } from './components/layout/DesktopSplitLayout';
 import { Footer } from './components/layout/Footer';
 import { Header } from './components/layout/Header';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
+import { PrescriptionsView } from './components/medications/PrescriptionsView';
+import { TreatmentReportView } from './components/medications/TreatmentReportView';
 import { DailyOverviewTimeline } from './components/overview/DailyOverviewTimeline';
 import { PatientSettingsView } from './components/settings/PatientSettingsView';
 import { StatsDashboard } from './components/stats/StatsDashboard';
 import { BloodPressureModule } from './components/vitals/BloodPressureModule';
 import { SingleVitalModule } from './components/vitals/SingleVitalModule';
 import { useAuth } from './hooks/useAuth';
+import { useMedications } from './hooks/useMedications';
 import { usePatientProfile } from './hooks/usePatientProfile';
 import { useTheme } from './hooks/useTheme';
 import { useVitals } from './hooks/useVitals';
@@ -65,6 +68,22 @@ export const App: React.FC = () => {
     loadSampleData,
   } = useVitals(user?.uid ?? null, profile);
 
+  const {
+    prescriptions,
+    activePrescriptions,
+    archivedPrescriptions,
+    intakeLogs,
+    notificationSettings,
+    stockForecasts,
+    stockAlerts,
+    saveValidatedPrescription,
+    updatePrescription,
+    deletePrescription,
+    toggleIntake,
+    updateStock,
+    updateNotificationSettings,
+  } = useMedications(user?.uid ?? null);
+
   // États de navigation Desktop (>= 768px) & Mobile (< 768px)
   const [desktopLeftTab, setDesktopLeftTab] = useState<VitalModuleTab>('bp');
   const [desktopRightTab, setDesktopRightTab] = useState<RightPanelTab>('overview');
@@ -72,7 +91,9 @@ export const App: React.FC = () => {
   const [dashboardSlide, setDashboardSlide] = useState<MobileDashboardSlide>('overview');
 
   // Vues modales / écrans secondaires
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [activeView, setActiveView] = useState<'main' | 'settings' | 'prescriptions' | 'report'>(
+    'main'
+  );
   const [isPdfModalOpen, setIsPdfModalOpen] = useState(false);
   const [periodFilter, setPeriodFilter] = useState<PeriodFilter>({ preset: '30d' });
 
@@ -190,40 +211,88 @@ export const App: React.FC = () => {
     />
   );
 
+  const renderWeeklyPlanner = () => (
+    <WeeklyPlannerView
+      activePrescriptions={activePrescriptions}
+      intakeLogs={intakeLogs}
+      stockAlerts={stockAlerts}
+      onToggleIntake={toggleIntake}
+      onOpenPrescriptions={() => setActiveView('prescriptions')}
+    />
+  );
+
+  const activeViewBadge =
+    activeView === 'settings'
+      ? 'Profil & Réglages'
+      : activeView === 'prescriptions'
+        ? 'Mes ordonnances'
+        : activeView === 'report'
+          ? 'Rapport de traitement'
+          : undefined;
+
   return (
     <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <Header
         user={user}
         patientFullName={patientFullName}
         isDark={isDark}
-        isSettingsOpen={isSettingsOpen}
-        onLogoClick={() => setIsSettingsOpen(false)}
+        activeViewBadge={activeViewBadge}
+        stockAlertCount={stockAlerts.length}
+        onLogoClick={() => setActiveView('main')}
         onToggleTheme={toggleTheme}
-        onOpenSettings={() => setIsSettingsOpen(true)}
+        onOpenSettings={() => setActiveView('settings')}
+        onOpenPrescriptions={() => setActiveView('prescriptions')}
+        onOpenTreatmentReport={() => setActiveView('report')}
         onOpenPdfExport={() => setIsPdfModalOpen(true)}
         onExportExcel={handleExportExcel}
         onExportCsv={handleExportCsv}
         onSignOut={signOut}
       />
 
-      {isSettingsOpen ? (
+      {activeView === 'settings' ? (
         <main className="flex-1">
           <PatientSettingsView
             profile={profile}
             saving={savingProfile}
             onSave={handleSaveProfile}
-            onClose={() => setIsSettingsOpen(false)}
+            onClose={() => setActiveView('main')}
+          />
+        </main>
+      ) : activeView === 'prescriptions' ? (
+        <main className="flex-1">
+          <PrescriptionsView
+            activePrescriptions={activePrescriptions}
+            archivedPrescriptions={archivedPrescriptions}
+            stockForecasts={stockForecasts}
+            stockAlerts={stockAlerts}
+            notificationSettings={notificationSettings}
+            onBack={() => setActiveView('main')}
+            onSaveValidatedPrescription={saveValidatedPrescription}
+            onUpdatePrescription={updatePrescription}
+            onDeletePrescription={deletePrescription}
+            onUpdateStock={updateStock}
+            onSaveNotificationSettings={updateNotificationSettings}
+          />
+        </main>
+      ) : activeView === 'report' ? (
+        <main className="flex-1">
+          <TreatmentReportView
+            profile={profile}
+            prescriptions={prescriptions}
+            intakeLogs={intakeLogs}
+            onBack={() => setActiveView('main')}
           />
         </main>
       ) : (
         <>
-          {/* VUE TABLETTE & DESKTOP (>= 768px) : Corps divisé 50% / 50% */}
+          {/* VUE TABLETTE & DESKTOP (>= 768px) : Gauche 50% constantes / Droite 50% (Haut Semainier, Bas État général & Stats) */}
           <DesktopSplitLayout
             activeLeftTab={desktopLeftTab}
             onSelectLeftTab={setDesktopLeftTab}
             activeRightTab={desktopRightTab}
             onSelectRightTab={setDesktopRightTab}
             leftContent={renderVitalModule(desktopLeftTab)}
+            topRightContent={renderWeeklyPlanner()}
             rightContent={desktopRightTab === 'overview' ? renderOverview() : renderStats()}
           />
 
@@ -238,7 +307,7 @@ export const App: React.FC = () => {
                 slides={{
                   overview: renderOverview(),
                   stats: renderStats(),
-                  weekly: <WeeklyPlannerView />,
+                  weekly: renderWeeklyPlanner(),
                 }}
               />
             ) : (

@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ClipboardCheck,
   FileSpreadsheet,
   FileText,
   LogOut,
   Moon,
+  Pill,
   Settings,
   Sun,
   User,
@@ -14,8 +16,11 @@ interface UserMenuProps {
   user: AppUser;
   patientFullName: string;
   isDark: boolean;
+  stockAlertCount?: number;
   onToggleTheme: () => void;
   onOpenSettings: () => void;
+  onOpenPrescriptions: () => void;
+  onOpenTreatmentReport: () => void;
   onOpenPdfExport: () => void;
   onExportExcel: () => void;
   onExportCsv: () => void;
@@ -26,8 +31,11 @@ export const UserMenu: React.FC<UserMenuProps> = ({
   user,
   patientFullName,
   isDark,
+  stockAlertCount = 0,
   onToggleTheme,
   onOpenSettings,
+  onOpenPrescriptions,
+  onOpenTreatmentReport,
   onOpenPdfExport,
   onExportExcel,
   onExportCsv,
@@ -99,6 +107,39 @@ export const UserMenu: React.FC<UserMenuProps> = ({
             >
               <Settings className="h-4 w-4 text-sky-600 dark:text-sky-400" />
               <span>Profil & Réglages patiente</span>
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                onOpenPrescriptions();
+              }}
+              className="flex w-full items-center justify-between gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <span className="flex items-center gap-2.5">
+                <Pill className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                <span>Mes ordonnances</span>
+              </span>
+              {stockAlertCount > 0 && (
+                <span className="rounded-full bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-orange-800 dark:bg-orange-900/60 dark:text-orange-200">
+                  {stockAlertCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                onOpenTreatmentReport();
+              }}
+              className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <ClipboardCheck className="h-4 w-4 text-violet-600 dark:text-violet-400" />
+              <span>Rapport de traitement</span>
             </button>
 
             <button

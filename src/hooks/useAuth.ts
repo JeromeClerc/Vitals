@@ -6,11 +6,12 @@ import {
   signInWithEmail,
   signOutUser,
   subscribeToAuthChanges,
+  type RegisterOptions,
 } from '../services/authService';
-import type { AppUser } from '../types';
+import type { AccountType, AppUser } from '../types';
 
 /**
- * Hook d'authentification utilisateur (Firebase Auth e-mail/mot de passe + mode local de secours).
+ * Hook d'authentification utilisateur (API REST PHP JWT + mode démo local).
  */
 export function useAuth() {
   const [user, setUser] = useState<AppUser | null>(null);
@@ -36,10 +37,10 @@ export function useAuth() {
     }
   }, []);
 
-  const register = useCallback(async (email: string, password: string) => {
+  const register = useCallback(async (options: RegisterOptions) => {
     setError(null);
     try {
-      await registerWithEmail(email, password);
+      await registerWithEmail(options);
     } catch (err: unknown) {
       const msg = (err as Error)?.message || 'Échec de création du compte.';
       setError(msg);
@@ -47,9 +48,9 @@ export function useAuth() {
     }
   }, []);
 
-  const loginDemo = useCallback(async () => {
+  const loginDemo = useCallback(async (accountType: AccountType = 'private') => {
     setError(null);
-    await signInLocalDemo();
+    await signInLocalDemo(accountType);
   }, []);
 
   const sendReset = useCallback(async (email: string) => {

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Building2,
   ClipboardCheck,
   FileSpreadsheet,
   FileText,
@@ -9,6 +10,7 @@ import {
   Settings,
   Sun,
   User,
+  Users,
 } from 'lucide-react';
 import type { AppUser } from '../../types';
 
@@ -19,6 +21,8 @@ interface UserMenuProps {
   stockAlertCount?: number;
   onToggleTheme: () => void;
   onOpenSettings: () => void;
+  onOpenPatients: () => void;
+  onOpenCaregivers?: () => void;
   onOpenPrescriptions: () => void;
   onOpenTreatmentReport: () => void;
   onOpenPdfExport: () => void;
@@ -34,6 +38,8 @@ export const UserMenu: React.FC<UserMenuProps> = ({
   stockAlertCount = 0,
   onToggleTheme,
   onOpenSettings,
+  onOpenPatients,
+  onOpenCaregivers,
   onOpenPrescriptions,
   onOpenTreatmentReport,
   onOpenPdfExport,
@@ -96,6 +102,34 @@ export const UserMenu: React.FC<UserMenuProps> = ({
           </div>
 
           <div className="py-1">
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                onOpenPatients();
+              }}
+              className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <Users className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+              <span>Gestion des patients</span>
+            </button>
+
+            {user.accountType === 'organization' && onOpenCaregivers && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpen(false);
+                  onOpenCaregivers();
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <Building2 className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+                <span>Gestion des soignants</span>
+              </button>
+            )}
+
             <button
               type="button"
               role="menuitem"

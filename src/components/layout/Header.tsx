@@ -1,18 +1,23 @@
 import React from 'react';
 import { Activity, Sparkles } from 'lucide-react';
 import { isGeminiConfigured } from '../../services/geminiService';
-import type { AppUser } from '../../types';
+import type { AppUser, PatientRecord } from '../../types';
 import { UserMenu } from './UserMenu';
 
 interface HeaderProps {
   user: AppUser;
   patientFullName: string;
+  patients?: PatientRecord[];
+  activePatientId?: string | null;
+  onSelectPatient?: (patientId: string) => void;
   isDark: boolean;
   activeViewBadge?: string;
   stockAlertCount?: number;
   onLogoClick: () => void;
   onToggleTheme: () => void;
   onOpenSettings: () => void;
+  onOpenPatients: () => void;
+  onOpenCaregivers?: () => void;
   onOpenPrescriptions: () => void;
   onOpenTreatmentReport: () => void;
   onOpenPdfExport: () => void;
@@ -24,12 +29,17 @@ interface HeaderProps {
 export const Header: React.FC<HeaderProps> = ({
   user,
   patientFullName,
+  patients = [],
+  activePatientId,
+  onSelectPatient,
   isDark,
   activeViewBadge,
   stockAlertCount = 0,
   onLogoClick,
   onToggleTheme,
   onOpenSettings,
+  onOpenPatients,
+  onOpenCaregivers,
   onOpenPrescriptions,
   onOpenTreatmentReport,
   onOpenPdfExport,
@@ -70,20 +80,39 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </button>
 
-        <UserMenu
-          user={user}
-          patientFullName={patientFullName}
-          isDark={isDark}
-          stockAlertCount={stockAlertCount}
-          onToggleTheme={onToggleTheme}
-          onOpenSettings={onOpenSettings}
-          onOpenPrescriptions={onOpenPrescriptions}
-          onOpenTreatmentReport={onOpenTreatmentReport}
-          onOpenPdfExport={onOpenPdfExport}
-          onExportExcel={onExportExcel}
-          onExportCsv={onExportCsv}
-          onSignOut={onSignOut}
-        />
+        <div className="flex items-center gap-2">
+          {patients.length > 1 && onSelectPatient && (
+            <select
+              aria-label="Sélectionner le patient actif"
+              value={activePatientId ?? ''}
+              onChange={(e) => onSelectPatient(e.target.value)}
+              className="max-w-[170px] truncate rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              {patients.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.profile.lastName.toUpperCase()} {p.profile.firstName}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <UserMenu
+            user={user}
+            patientFullName={patientFullName}
+            isDark={isDark}
+            stockAlertCount={stockAlertCount}
+            onToggleTheme={onToggleTheme}
+            onOpenSettings={onOpenSettings}
+            onOpenPatients={onOpenPatients}
+            onOpenCaregivers={onOpenCaregivers}
+            onOpenPrescriptions={onOpenPrescriptions}
+            onOpenTreatmentReport={onOpenTreatmentReport}
+            onOpenPdfExport={onOpenPdfExport}
+            onExportExcel={onExportExcel}
+            onExportCsv={onExportCsv}
+            onSignOut={onSignOut}
+          />
+        </div>
       </div>
     </header>
   );

@@ -1,45 +1,30 @@
-import {
-  collection,
-  doc,
-  getDocs,
-  onSnapshot,
-  orderBy,
-  query,
-  setDoc,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
-import { db, isFirebaseConfigured } from '../config/firebase';
 import type {
   IntakeMoment,
   MedicationIntakeLog,
   Prescription,
   StockNotificationSettings,
 } from '../types';
+import { apiRequest, isApiConfigured } from './apiClient';
 import {
   DEFAULT_STOCK_NOTIFICATION_SETTINGS,
   shouldArchivePrescription,
   type DuplicateMedicationConflict,
 } from './medicationEngine';
 
-const LOCAL_MEDS_EVENT = 'vitals-local-medications-changed';
+const MEDS_DATA_EVENT = 'vitals-sql-medications-changed';
 
-function prescriptionsStorageKey(uid: string): string {
-  return `vitals_prescriptions_${uid}_v1`;
+function prescriptionsStorageKey(patientId: string): string {
+  return `vitals_prescriptions_${patientId}_v1`;
 }
-function intakesStorageKey(uid: string): string {
-  return `vitals_med_intakes_${uid}_v1`;
+function intakesStorageKey(patientId: string): string {
+  return `vitals_med_intakes_${patientId}_v1`;
 }
-function notifSettingsStorageKey(uid: string): string {
-  return `vitals_med_notif_${uid}_v1`;
-}
-
-function notifyLocalMedChange(): void {
-  window.dispatchEvent(new CustomEvent(LOCAL_MEDS_EVENT));
+function notifSettingsStorageKey(patientId: string): string {
+  return `vitals_med_notif_${patientId}_v1`;
 }
 
-function stripUndefined<T>(obj: T): T {
-  return JSON.parse(JSON.stringify(obj)) as T;
+function notifyMedChange(): void {
+  window.dispatchEvent(new CustomEvent(MEDS_DATA_EVENT));
 }
 
 function readLocalJson<T>(key: string, fallback: T): T {
@@ -59,142 +44,77 @@ export function generateMedicationDocId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-/**
- * Abonnement temps réel aux ordonnances (actives et archivées).
- */
-export function subscribeToPrescriptions(
-  uid: string,
-  onData: (prescriptions: Prescription[]) => void,
-  onError?: (err: Error) => void
-): () => void {
-  if (isFirebaseConfigured && db) {
-    const q = query(
-      collection(db, 'users', uid, 'prescriptions'),
-      orderBy('date_emission', 'desc')
-    );
-    return onSnapshot(
-      q,
-      (snap) => {
-        const list = snap.docs.map((d) => ({
-          ...(d.data() as Prescription),
-          id: d.id,
-        }));
-        onData(list);
-      },
-      (err) => onError?.(err)
-    );
-  }
-
-  const loadLocal = () => {
-    const list = readLocalJson<Prescription[]>(prescriptionsStorageKey(uid), []).sort((a, b) =>
-      b.date_emission.localeCompare(a.date_emission)
-    );
-    onData(list);
-  };
-
-  loadLocal();
-  window.addEventListener(LOCAL_MEDS_EVENT, loadLocal);
-  window.addEventListener('storage', loadLocal);
-  return () => {
-    window.removeEventListener(LOCAL_MEDS_EVENT, loadLocal);
-    window.removeEventListener('storage', loadLocal);
-  };
+export interface MedicationsBundle {
+  prescriptions: Prescription[];
+  intakeLogs: MedicationIntakeLog[];
+  notificationSettings: StockNotificationSettings;
 }
 
-/**
- * Abonnement temps réel aux prises horodatées du semainier.
- */
-export function subscribeToMedicationIntakes(
-  uid: string,
-  onData: (logs: MedicationIntakeLog[]) => void,
+export function subscribeToMedicationsBundle(
+  patientId: string,
+  onData: (bundle: MedicationsBundle) => void,
   onError?: (err: Error) => void
 ): () => void {
-  if (isFirebaseConfigured && db) {
-    const q = query(
-      collection(db, 'users', uid, 'medicationIntakes'),
-      orderBy('takenAt', 'desc')
-    );
-    return onSnapshot(
-      q,
-      (snap) => {
-        const list = snap.docs.map((d) => ({
-          ...(d.data() as MedicationIntakeLog),
-          id: d.id,
-        }));
-        onData(list);
-      },
-      (err) => onError?.(err)
-    );
-  }
+  let cancelled = false;
 
-  const loadLocal = () => {
-    const list = readLocalJson<MedicationIntakeLog[]>(intakesStorageKey(uid), []).sort((a, b) =>
-      b.takenAt.localeCompare(a.takenAt)
-    );
-    onData(list);
-  };
-
-  loadLocal();
-  window.addEventListener(LOCAL_MEDS_EVENT, loadLocal);
-  window.addEventListener('storage', loadLocal);
-  return () => {
-    window.removeEventListener(LOCAL_MEDS_EVENT, loadLocal);
-    window.removeEventListener('storage', loadLocal);
-  };
-}
-
-/**
- * Abonnement temps réel aux paramètres de notification de rupture de stock.
- */
-export function subscribeToStockNotificationSettings(
-  uid: string,
-  onData: (settings: StockNotificationSettings) => void,
-  onError?: (err: Error) => void
-): () => void {
-  if (isFirebaseConfigured && db) {
-    const ref = doc(db, 'users', uid, 'settings', 'medicationNotifications');
-    return onSnapshot(
-      ref,
-      (snap) => {
-        if (snap.exists()) {
+  const load = async () => {
+    if (isApiConfigured) {
+      try {
+        const res = await apiRequest<MedicationsBundle>(
+          `/patients/${encodeURIComponent(patientId)}/medications-bundle`
+        );
+        if (!cancelled) {
           onData({
-            ...DEFAULT_STOCK_NOTIFICATION_SETTINGS,
-            ...(snap.data() as StockNotificationSettings),
+            prescriptions: res.prescriptions || [],
+            intakeLogs: res.intakeLogs || [],
+            notificationSettings: {
+              ...DEFAULT_STOCK_NOTIFICATION_SETTINGS,
+              ...(res.notificationSettings || {}),
+            },
           });
-        } else {
-          onData(DEFAULT_STOCK_NOTIFICATION_SETTINGS);
         }
-      },
-      (err) => onError?.(err)
-    );
-  }
+      } catch (err) {
+        if (!cancelled) onError?.(err as Error);
+      }
+      return;
+    }
 
-  const loadLocal = () => {
-    const stored = readLocalJson<StockNotificationSettings | null>(
-      notifSettingsStorageKey(uid),
+    const prescriptions = readLocalJson<Prescription[]>(
+      prescriptionsStorageKey(patientId),
+      []
+    ).sort((a, b) => b.date_emission.localeCompare(a.date_emission));
+
+    const intakeLogs = readLocalJson<MedicationIntakeLog[]>(
+      intakesStorageKey(patientId),
+      []
+    ).sort((a, b) => b.takenAt.localeCompare(a.takenAt));
+
+    const storedNotif = readLocalJson<StockNotificationSettings | null>(
+      notifSettingsStorageKey(patientId),
       null
     );
-    onData(
-      stored
-        ? { ...DEFAULT_STOCK_NOTIFICATION_SETTINGS, ...stored }
-        : DEFAULT_STOCK_NOTIFICATION_SETTINGS
-    );
+    const notificationSettings = storedNotif
+      ? { ...DEFAULT_STOCK_NOTIFICATION_SETTINGS, ...storedNotif }
+      : DEFAULT_STOCK_NOTIFICATION_SETTINGS;
+
+    if (!cancelled) onData({ prescriptions, intakeLogs, notificationSettings });
   };
 
-  loadLocal();
-  window.addEventListener(LOCAL_MEDS_EVENT, loadLocal);
-  window.addEventListener('storage', loadLocal);
+  void load();
+  const handler = () => {
+    void load();
+  };
+  window.addEventListener(MEDS_DATA_EVENT, handler);
+  window.addEventListener('storage', handler);
   return () => {
-    window.removeEventListener(LOCAL_MEDS_EVENT, loadLocal);
-    window.removeEventListener('storage', loadLocal);
+    cancelled = true;
+    window.removeEventListener(MEDS_DATA_EVENT, handler);
+    window.removeEventListener('storage', handler);
   };
 }
 
-/**
- * Enregistre les paramètres d'alerte e-mail de stock.
- */
 export async function saveStockNotificationSettings(
-  uid: string,
+  patientId: string,
   settings: StockNotificationSettings
 ): Promise<void> {
   const updated: StockNotificationSettings = {
@@ -204,21 +124,21 @@ export async function saveStockNotificationSettings(
     updatedAt: new Date().toISOString(),
   };
 
-  if (isFirebaseConfigured && db) {
-    const ref = doc(db, 'users', uid, 'settings', 'medicationNotifications');
-    await setDoc(ref, stripUndefined(updated));
+  if (isApiConfigured) {
+    await apiRequest(`/patients/${encodeURIComponent(patientId)}/stock-notifications`, {
+      method: 'PUT',
+      body: updated,
+    });
+    notifyMedChange();
     return;
   }
 
-  localStorage.setItem(notifSettingsStorageKey(uid), JSON.stringify(updated));
-  notifyLocalMedChange();
+  localStorage.setItem(notifSettingsStorageKey(patientId), JSON.stringify(updated));
+  notifyMedChange();
 }
 
-/**
- * Enregistre ou met à jour une ordonnance.
- */
 export async function upsertPrescription(
-  uid: string,
+  patientId: string,
   prescription: Prescription
 ): Promise<void> {
   const updated: Prescription = {
@@ -226,60 +146,49 @@ export async function upsertPrescription(
     updatedAt: new Date().toISOString(),
   };
 
-  if (isFirebaseConfigured && db) {
-    const ref = doc(db, 'users', uid, 'prescriptions', updated.id);
-    await setDoc(ref, stripUndefined(updated));
+  if (isApiConfigured) {
+    await apiRequest(`/patients/${encodeURIComponent(patientId)}/prescriptions`, {
+      method: 'POST',
+      body: { prescription: updated },
+    });
+    notifyMedChange();
     return;
   }
 
-  const current = readLocalJson<Prescription[]>(prescriptionsStorageKey(uid), []);
+  const current = readLocalJson<Prescription[]>(prescriptionsStorageKey(patientId), []);
   const next = [updated, ...current.filter((p) => p.id !== updated.id)];
-  localStorage.setItem(prescriptionsStorageKey(uid), JSON.stringify(next));
-  notifyLocalMedChange();
+  localStorage.setItem(prescriptionsStorageKey(patientId), JSON.stringify(next));
+  notifyMedChange();
 }
 
-/**
- * Supprime une ordonnance et ses prises associées de manière atomique (`writeBatch`).
- */
 export async function deletePrescriptionWithIntakes(
-  uid: string,
+  patientId: string,
   prescriptionId: string
 ): Promise<void> {
-  if (isFirebaseConfigured && db) {
-    const batch = writeBatch(db);
-    batch.delete(doc(db, 'users', uid, 'prescriptions', prescriptionId));
-
-    const q = query(
-      collection(db, 'users', uid, 'medicationIntakes'),
-      where('prescriptionId', '==', prescriptionId)
+  if (isApiConfigured) {
+    await apiRequest(
+      `/patients/${encodeURIComponent(patientId)}/prescriptions/${encodeURIComponent(prescriptionId)}`,
+      { method: 'DELETE' }
     );
-    const snap = await getDocs(q);
-    snap.docs.forEach((d) => batch.delete(d.ref));
-
-    await batch.commit();
+    notifyMedChange();
     return;
   }
 
-  const currentPresc = readLocalJson<Prescription[]>(prescriptionsStorageKey(uid), []);
-  const currentIntakes = readLocalJson<MedicationIntakeLog[]>(intakesStorageKey(uid), []);
+  const currentPresc = readLocalJson<Prescription[]>(prescriptionsStorageKey(patientId), []);
+  const currentIntakes = readLocalJson<MedicationIntakeLog[]>(intakesStorageKey(patientId), []);
   localStorage.setItem(
-    prescriptionsStorageKey(uid),
+    prescriptionsStorageKey(patientId),
     JSON.stringify(currentPresc.filter((p) => p.id !== prescriptionId))
   );
   localStorage.setItem(
-    intakesStorageKey(uid),
+    intakesStorageKey(patientId),
     JSON.stringify(currentIntakes.filter((i) => i.prescriptionId !== prescriptionId))
   );
-  notifyLocalMedChange();
+  notifyMedChange();
 }
 
-/**
- * Valide et enregistre une nouvelle ordonnance après résolution des éventuels doublons (modale de comparaison).
- * - 'use_new' : désactive l'ancien médicament sur l'ordonnance existante (et archive celle-ci si plus aucun médicament actif).
- * - 'keep_old' : désactive le médicament en doublon dans la nouvelle ordonnance afin de conserver l'ancienne posologie.
- */
 export async function saveValidatedPrescriptionWithConflictResolutions(
-  uid: string,
+  patientId: string,
   newPrescription: Prescription,
   conflicts: DuplicateMedicationConflict[],
   resolutions: Record<string, 'keep_old' | 'use_new'>,
@@ -287,7 +196,6 @@ export async function saveValidatedPrescriptionWithConflictResolutions(
 ): Promise<void> {
   const nowIso = new Date().toISOString();
   const modifiedExistingMap = new Map<string, Prescription>();
-
   const keepOldIds = new Set<string>();
 
   for (const conflict of conflicts) {
@@ -327,47 +235,36 @@ export async function saveValidatedPrescriptionWithConflictResolutions(
     updatedAt: nowIso,
   };
 
-  if (isFirebaseConfigured && db) {
-    const batch = writeBatch(db);
-    batch.set(
-      doc(db, 'users', uid, 'prescriptions', finalNewPrescription.id),
-      stripUndefined(finalNewPrescription)
-    );
-    for (const updatedOld of modifiedExistingMap.values()) {
-      batch.set(
-        doc(db, 'users', uid, 'prescriptions', updatedOld.id),
-        stripUndefined(updatedOld)
-      );
-    }
-    await batch.commit();
+  if (isApiConfigured) {
+    await apiRequest(`/patients/${encodeURIComponent(patientId)}/prescriptions`, {
+      method: 'POST',
+      body: {
+        prescriptions: [finalNewPrescription, ...Array.from(modifiedExistingMap.values())],
+      },
+    });
+    notifyMedChange();
     return;
   }
 
-  const current = readLocalJson<Prescription[]>(prescriptionsStorageKey(uid), []);
+  const current = readLocalJson<Prescription[]>(prescriptionsStorageKey(patientId), []);
   const next = current.map((p) => modifiedExistingMap.get(p.id) ?? p);
   const merged = [finalNewPrescription, ...next.filter((p) => p.id !== finalNewPrescription.id)];
-  localStorage.setItem(prescriptionsStorageKey(uid), JSON.stringify(merged));
-  notifyLocalMedChange();
+  localStorage.setItem(prescriptionsStorageKey(patientId), JSON.stringify(merged));
+  notifyMedChange();
 }
 
 export interface ToggleIntakeParams {
   prescription: Prescription;
   medicationId: string;
-  date: string; // YYYY-MM-DD
+  date: string;
   moment: IntakeMoment;
   quantite: number;
   existingLog?: MedicationIntakeLog;
   allLogs: MedicationIntakeLog[];
 }
 
-/**
- * Coche ou décoche une prise dans le semainier de façon atomique :
- * - Enregistre ou supprime l'horodatage exact (`takenAt`)
- * - Décrémente ou réincrémente `stock_actuel`
- * - Archive automatiquement une ordonnance « 1 traitement » si elle est terminée
- */
 export async function toggleMedicationIntakeBatch(
-  uid: string,
+  patientId: string,
   params: ToggleIntakeParams
 ): Promise<void> {
   const { prescription, medicationId, date, moment, quantite, existingLog, allLogs } = params;
@@ -420,38 +317,31 @@ export async function toggleMedicationIntakeBatch(
     };
   }
 
-  if (isFirebaseConfigured && db) {
-    const batch = writeBatch(db);
-    batch.set(
-      doc(db, 'users', uid, 'prescriptions', updatedPrescription.id),
-      stripUndefined(updatedPrescription)
-    );
-    if (isUnchecking && existingLog) {
-      batch.delete(doc(db, 'users', uid, 'medicationIntakes', existingLog.id));
-    } else if (newLog) {
-      batch.set(
-        doc(db, 'users', uid, 'medicationIntakes', newLog.id),
-        stripUndefined(newLog)
-      );
-    }
-    await batch.commit();
+  if (isApiConfigured) {
+    await apiRequest(`/patients/${encodeURIComponent(patientId)}/intakes/toggle`, {
+      method: 'POST',
+      body: {
+        prescription: updatedPrescription,
+        action: isUnchecking ? 'uncheck' : 'check',
+        log: newLog,
+        deleteLogId: existingLog?.id ?? null,
+      },
+    });
+    notifyMedChange();
     return;
   }
 
-  const currentPresc = readLocalJson<Prescription[]>(prescriptionsStorageKey(uid), []);
+  const currentPresc = readLocalJson<Prescription[]>(prescriptionsStorageKey(patientId), []);
   const nextPresc = currentPresc.map((p) =>
     p.id === updatedPrescription.id ? updatedPrescription : p
   );
-  localStorage.setItem(prescriptionsStorageKey(uid), JSON.stringify(nextPresc));
-  localStorage.setItem(intakesStorageKey(uid), JSON.stringify(nextLogs));
-  notifyLocalMedChange();
+  localStorage.setItem(prescriptionsStorageKey(patientId), JSON.stringify(nextPresc));
+  localStorage.setItem(intakesStorageKey(patientId), JSON.stringify(nextLogs));
+  notifyMedChange();
 }
 
-/**
- * Ajuste le stock actuel d'un médicament (édition manuelle ou ajout d'une boîte scannée).
- */
 export async function adjustMedicationStock(
-  uid: string,
+  patientId: string,
   prescription: Prescription,
   medicationId: string,
   newStockValue: number,
@@ -473,5 +363,5 @@ export async function adjustMedicationStock(
     updatedAt: new Date().toISOString(),
   };
 
-  await upsertPrescription(uid, updated);
+  await upsertPrescription(patientId, updated);
 }

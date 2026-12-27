@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { AuthScreen } from './components/auth/AuthScreen';
 import { DismissibleDisclaimer } from './components/common/DismissibleDisclaimer';
@@ -11,14 +11,16 @@ import { Header } from './components/layout/Header';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { PrescriptionsView } from './components/medications/PrescriptionsView';
 import { TreatmentReportView } from './components/medications/TreatmentReportView';
+import { CaregiversManagementView } from './components/organization/CaregiversManagementView';
 import { DailyOverviewTimeline } from './components/overview/DailyOverviewTimeline';
+import { PatientsManagementView } from './components/patients/PatientsManagementView';
 import { PatientSettingsView } from './components/settings/PatientSettingsView';
 import { StatsDashboard } from './components/stats/StatsDashboard';
 import { BloodPressureModule } from './components/vitals/BloodPressureModule';
 import { SingleVitalModule } from './components/vitals/SingleVitalModule';
 import { useAuth } from './hooks/useAuth';
 import { useMedications } from './hooks/useMedications';
-import { usePatientProfile } from './hooks/usePatientProfile';
+import { usePatients } from './hooks/usePatients';
 import { useTheme } from './hooks/useTheme';
 import { useVitals } from './hooks/useVitals';
 import { exportVitalsToCsv, exportVitalsToExcel } from './services/exportService';
@@ -30,6 +32,8 @@ import type {
   RightPanelTab,
   VitalModuleTab,
 } from './types';
+
+type ActiveView = 'main' | 'settings' | 'prescriptions' | 'report' | 'patients' | 'caregivers';
 
 export const App: React.FC = () => {
   const { isDark, toggleTheme } = useTheme();
@@ -46,10 +50,28 @@ export const App: React.FC = () => {
   } = useAuth();
 
   const {
-    profile,
+    patients,
+    activePatient,
+    activePatientId,
+    activeProfile: profile,
+    trackedVitals,
+    members,
+    invitations,
     saving: savingProfile,
-    updateProfile,
-  } = usePatientProfile(user?.uid ?? null);
+    canManagePatients,
+    canManageCaregivers,
+    canAddPatient,
+    setActivePatientId,
+    addPatient,
+    updateActiveProfile,
+    updateTrackedVitals,
+    assignPatient,
+    deletePatient,
+    inviteMember,
+    changeMemberRole,
+    removeMember,
+    cancelInvitation,
+  } = usePatients(user);
 
   const {
     bpEntries,
@@ -66,7 +88,7 @@ export const App: React.FC = () => {
     deleteVital,
     syncThresholdRecalculation,
     loadSampleData,
-  } = useVitals(user?.uid ?? null, profile);
+  } = useVitals(activePatientId, profile);
 
   const {
     prescriptions,
@@ -82,7 +104,7 @@ export const App: React.FC = () => {
     toggleIntake,
     updateStock,
     updateNotificationSettings,
-  } = useMedications(user?.uid ?? null);
+  } = useMedications(activePatientId);
 
   // États de navigation Desktop (>= 768px) & Mobile (< 768px)
   const [desktopLeftTab, setDesktopLeftTab] = useState<VitalModuleTab>('bp');
@@ -91,11 +113,16 @@ export const App: React.FC = () => {
   const [dashboardSlide, setDashboardSlide] = useState<MobileDashboardSlide>('overview');
 
   // Vues modales / écrans secondaires
-  const [activeView, setActiveView] = useState<'main' | 'settings' | 'prescriptions' | 'report'>(
-    'main'
-  );
+  const [activeView, setActiveView] = useState<ActiveView>('main');
   const [isPdfModalOpen, setIsPdfModalOpen] = useState(false);
   const [periodFilter, setPeriodFilter] = useState<PeriodFilter>({ preset: '30d' });
+
+  // S'assure que l'onglet actif desktop fait partie des constantes suivies pour le patient actif
+  useEffect(() => {
+    if (trackedVitals.length > 0 && !trackedVitals.includes(desktopLeftTab)) {
+      setDesktopLeftTab(trackedVitals[0]);
+    }
+  }, [trackedVitals, desktopLeftTab]);
 
   if (authLoading) {
     return (
@@ -121,10 +148,10 @@ export const App: React.FC = () => {
     );
   }
 
-  const patientFullName = `${profile.firstName} ${profile.lastName}`.trim() || 'Patiente';
+  const patientFullName = `${profile.firstName} ${profile.lastName}`.trim() || 'Patient';
 
   const handleSaveProfile = async (updated: PatientProfile) => {
-    await updateProfile(updated);
+    await updateActiveProfile(updated);
     await syncThresholdRecalculation(updated);
   };
 
@@ -140,7 +167,7 @@ export const App: React.FC = () => {
     if (existing) return existing.id;
 
     const newId = `cs-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    await updateProfile({
+    await updateActiveProfile({
       ...profile,
       customSymptoms: [...profile.customSymptoms, { id: newId, label: clean }],
     });
@@ -228,19 +255,30 @@ export const App: React.FC = () => {
         ? 'Mes ordonnances'
         : activeView === 'report'
           ? 'Rapport de traitement'
-          : undefined;
+          : activeView === 'patients'
+            ? 'Gestion des patients'
+            : activeView === 'caregivers'
+              ? 'Gestion des soignants'
+              : undefined;
 
   return (
     <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <Header
         user={user}
         patientFullName={patientFullName}
+        patients={patients}
+        activePatientId={activePatientId}
+        onSelectPatient={setActivePatientId}
         isDark={isDark}
         activeViewBadge={activeViewBadge}
         stockAlertCount={stockAlerts.length}
         onLogoClick={() => setActiveView('main')}
         onToggleTheme={toggleTheme}
         onOpenSettings={() => setActiveView('settings')}
+        onOpenPatients={() => setActiveView('patients')}
+        onOpenCaregivers={
+          user.accountType === 'organization' ? () => setActiveView('caregivers') : undefined
+        }
         onOpenPrescriptions={() => setActiveView('prescriptions')}
         onOpenTreatmentReport={() => setActiveView('report')}
         onOpenPdfExport={() => setIsPdfModalOpen(true)}
@@ -256,6 +294,42 @@ export const App: React.FC = () => {
             saving={savingProfile}
             onSave={handleSaveProfile}
             onClose={() => setActiveView('main')}
+          />
+        </main>
+      ) : activeView === 'patients' ? (
+        <main className="flex-1">
+          <PatientsManagementView
+            user={user}
+            patients={patients}
+            activePatient={activePatient}
+            members={members}
+            canManagePatients={canManagePatients}
+            canAddPatient={canAddPatient}
+            onSelectPatient={setActivePatientId}
+            onAddPatient={addPatient}
+            onDeletePatient={deletePatient}
+            onAssignPatient={assignPatient}
+            onUpdateTrackedVitals={updateTrackedVitals}
+            onOpenPatientSettings={() => setActiveView('settings')}
+            onBack={() => setActiveView('main')}
+            renderOverview={renderOverview}
+            renderStats={renderStats}
+            renderWeeklyPlanner={renderWeeklyPlanner}
+            renderVitalModule={renderVitalModule}
+          />
+        </main>
+      ) : activeView === 'caregivers' && user.accountType === 'organization' ? (
+        <main className="flex-1">
+          <CaregiversManagementView
+            user={user}
+            members={members}
+            invitations={invitations}
+            canManageCaregivers={canManageCaregivers}
+            onBack={() => setActiveView('main')}
+            onInvite={inviteMember}
+            onChangeRole={changeMemberRole}
+            onRemoveMember={removeMember}
+            onRevokeInvitation={cancelInvitation}
           />
         </main>
       ) : activeView === 'prescriptions' ? (
@@ -288,6 +362,7 @@ export const App: React.FC = () => {
           {/* VUE TABLETTE & DESKTOP (>= 768px) : Gauche 50% constantes / Droite 50% (Haut Semainier, Bas État général & Stats) */}
           <DesktopSplitLayout
             activeLeftTab={desktopLeftTab}
+            availableLeftTabs={trackedVitals}
             onSelectLeftTab={setDesktopLeftTab}
             activeRightTab={desktopRightTab}
             onSelectRightTab={setDesktopRightTab}

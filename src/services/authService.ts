@@ -1,24 +1,16 @@
-import {
-  createUserWithEmailAndPassword,
-  onAuthStateChanged,
-  sendPasswordResetEmail,
-  signInWithEmailAndPassword,
-  signOut as firebaseSignOut,
-  type User,
-} from 'firebase/auth';
-import { auth, isFirebaseConfigured } from '../config/firebase';
-import type { AppUser } from '../types';
+import type { AccountType, AppUser } from '../types';
+import { apiRequest, getAuthToken, isApiConfigured, setAuthToken } from './apiClient';
 
-const LOCAL_USER_STORAGE_KEY = 'vitals_local_auth_user_v1';
-const AUTH_CHANGE_EVENT = 'vitals-local-auth-changed';
+const LOCAL_USER_STORAGE_KEY = 'vitals_local_auth_user_v2';
+const AUTH_CHANGE_EVENT = 'vitals-sql-auth-changed';
 
-function mapFirebaseUser(user: User): AppUser {
-  return {
-    uid: user.uid,
-    email: user.email,
-    displayName: user.displayName,
-    isLocalMode: false,
-  };
+export interface RegisterOptions {
+  email: string;
+  password: string;
+  displayName?: string;
+  accountType: AccountType;
+  organizationName?: string;
+  inviteToken?: string;
 }
 
 function readLocalUser(): AppUser | null {
@@ -41,23 +33,41 @@ function writeLocalUser(user: AppUser | null): void {
 }
 
 /**
- * S'abonne en temps réel à l'état d'authentification (Firebase Auth ou mode local si .env non renseigné).
+ * S'abonne à l'état d'authentification (API REST PHP via JWT Bearer ou mode local).
  */
 export function subscribeToAuthChanges(
   callback: (user: AppUser | null) => void
 ): () => void {
-  if (isFirebaseConfigured && auth) {
-    return onAuthStateChanged(auth, (fbUser) => {
-      callback(fbUser ? mapFirebaseUser(fbUser) : null);
-    });
-  }
+  let cancelled = false;
 
-  // Mode local hors-ligne (avant configuration Firebase)
-  callback(readLocalUser());
-  const handler = () => callback(readLocalUser());
+  const sync = async () => {
+    if (isApiConfigured) {
+      const token = getAuthToken();
+      if (!token) {
+        if (!cancelled) callback(null);
+        return;
+      }
+      try {
+        const res = await apiRequest<{ user: AppUser }>('/auth/me');
+        if (!cancelled) callback(res.user);
+      } catch {
+        setAuthToken(null);
+        if (!cancelled) callback(null);
+      }
+      return;
+    }
+
+    if (!cancelled) callback(readLocalUser());
+  };
+
+  void sync();
+  const handler = () => {
+    void sync();
+  };
   window.addEventListener(AUTH_CHANGE_EVENT, handler);
   window.addEventListener('storage', handler);
   return () => {
+    cancelled = true;
     window.removeEventListener(AUTH_CHANGE_EVENT, handler);
     window.removeEventListener('storage', handler);
   };
@@ -72,18 +82,22 @@ export async function signInWithEmail(email: string, password: string): Promise<
     throw new Error('Veuillez saisir un e-mail valide et un mot de passe d’au moins 6 caractères.');
   }
 
-  if (isFirebaseConfigured && auth) {
-    try {
-      const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
-      return mapFirebaseUser(cred.user);
-    } catch (err: unknown) {
-      throw new Error(translateFirebaseAuthError(err));
-    }
+  if (isApiConfigured) {
+    const res = await apiRequest<{ token: string; user: AppUser }>('/auth/login', {
+      method: 'POST',
+      auth: false,
+      body: { email: cleanEmail, password },
+    });
+    setAuthToken(res.token);
+    window.dispatchEvent(new CustomEvent(AUTH_CHANGE_EVENT));
+    return res.user;
   }
 
   const localUser: AppUser = {
     uid: `local-${btoa(cleanEmail).replace(/[^a-zA-Z0-9]/g, '').slice(0, 16) || 'default'}`,
     email: cleanEmail,
+    displayName: cleanEmail.split('@')[0],
+    accountType: 'private',
     isLocalMode: true,
   };
   writeLocalUser(localUser);
@@ -91,54 +105,111 @@ export async function signInWithEmail(email: string, password: string): Promise<
 }
 
 /**
- * Création de compte par e-mail et mot de passe.
+ * Création de compte (Entreprise / Professionnel indépendant / Proche aidant ou via invitation).
  */
-export async function registerWithEmail(email: string, password: string): Promise<AppUser> {
-  const cleanEmail = email.trim().toLowerCase();
-  if (!cleanEmail || password.length < 6) {
+export async function registerWithEmail(options: RegisterOptions): Promise<AppUser> {
+  const cleanEmail = options.email.trim().toLowerCase();
+  if (!cleanEmail || options.password.length < 6) {
     throw new Error('Le mot de passe doit contenir au moins 6 caractères.');
   }
-
-  if (isFirebaseConfigured && auth) {
-    try {
-      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-      return mapFirebaseUser(cred.user);
-    } catch (err: unknown) {
-      throw new Error(translateFirebaseAuthError(err));
-    }
+  if (
+    options.accountType === 'organization' &&
+    !options.inviteToken?.trim() &&
+    !options.organizationName?.trim()
+  ) {
+    throw new Error("Veuillez saisir le nom de l'entreprise ou du cabinet.");
   }
 
-  return signInWithEmail(cleanEmail, password);
+  if (isApiConfigured) {
+    const res = await apiRequest<{ token: string; user: AppUser }>('/auth/register', {
+      method: 'POST',
+      auth: false,
+      body: {
+        email: cleanEmail,
+        password: options.password,
+        displayName: options.displayName?.trim() || undefined,
+        accountType: options.accountType,
+        organizationName: options.organizationName?.trim() || undefined,
+        inviteToken: options.inviteToken?.trim() || undefined,
+      },
+    });
+    setAuthToken(res.token);
+    window.dispatchEvent(new CustomEvent(AUTH_CHANGE_EVENT));
+    return res.user;
+  }
+
+  const uid = `local-${btoa(cleanEmail).replace(/[^a-zA-Z0-9]/g, '').slice(0, 16) || Date.now()}`;
+  const isOrg = options.accountType === 'organization' || Boolean(options.inviteToken?.trim());
+  const localUser: AppUser = {
+    uid,
+    email: cleanEmail,
+    displayName: options.displayName?.trim() || cleanEmail.split('@')[0],
+    accountType: isOrg ? 'organization' : options.accountType,
+    organizationId: isOrg ? `org_${uid}` : null,
+    organizationName: isOrg ? options.organizationName?.trim() || 'Cabinet Vitals VD' : null,
+    orgRole: isOrg ? (options.inviteToken?.trim() ? 'caregiver' : 'admin') : null,
+    isLocalMode: true,
+  };
+  writeLocalUser(localUser);
+  return localUser;
 }
 
 /**
- * Accès rapide en mode démonstration locale (uniquement lorsque Firebase n'est pas configuré).
+ * Accès rapide en mode démonstration locale (selon le type de compte souhaité).
  */
-export async function signInLocalDemo(): Promise<AppUser> {
-  const demoUser: AppUser = {
+export async function signInLocalDemo(accountType: AccountType = 'private'): Promise<AppUser> {
+  if (accountType === 'organization') {
+    const demoOrg: AppUser = {
+      uid: 'local-demo-org-admin',
+      email: 'direction@cabinet-leman.ch',
+      displayName: 'Claire Mercier (Responsable)',
+      accountType: 'organization',
+      organizationId: 'org-cabinet-leman',
+      organizationName: 'Cabinet Infirmières du Léman',
+      orgRole: 'admin',
+      isLocalMode: true,
+    };
+    writeLocalUser(demoOrg);
+    return demoOrg;
+  }
+
+  if (accountType === 'independent') {
+    const demoIndep: AppUser = {
+      uid: 'local-demo-indep',
+      email: 'sophie.favre@soins-vaud.ch',
+      displayName: 'Sophie Favre (Infirmière indépendante)',
+      accountType: 'independent',
+      isLocalMode: true,
+    };
+    writeLocalUser(demoIndep);
+    return demoIndep;
+  }
+
+  const demoPrivate: AppUser = {
     uid: 'local-demo-vaud',
     email: 'famille.rochat@vitals-demo.ch',
     displayName: 'Famille Rochat (Vaud)',
+    accountType: 'private',
     isLocalMode: true,
   };
-  writeLocalUser(demoUser);
-  return demoUser;
+  writeLocalUser(demoPrivate);
+  return demoPrivate;
 }
 
 /**
- * Envoi d'un e-mail de réinitialisation de mot de passe via Firebase Auth.
+ * Réinitialisation de mot de passe.
  */
 export async function resetPassword(email: string): Promise<void> {
   const cleanEmail = email.trim().toLowerCase();
   if (!cleanEmail) {
     throw new Error('Veuillez indiquer votre adresse e-mail.');
   }
-  if (isFirebaseConfigured && auth) {
-    try {
-      await sendPasswordResetEmail(auth, cleanEmail);
-    } catch (err: unknown) {
-      throw new Error(translateFirebaseAuthError(err));
-    }
+  if (isApiConfigured) {
+    await apiRequest('/auth/reset-password', {
+      method: 'POST',
+      auth: false,
+      body: { email: cleanEmail },
+    });
   }
 }
 
@@ -146,29 +217,15 @@ export async function resetPassword(email: string): Promise<void> {
  * Déconnexion de l'utilisateur courant.
  */
 export async function signOutUser(): Promise<void> {
-  if (isFirebaseConfigured && auth) {
-    await firebaseSignOut(auth);
+  if (isApiConfigured) {
+    try {
+      await apiRequest('/auth/logout', { method: 'POST' });
+    } catch {
+      // Ignore network errors on logout
+    }
+    setAuthToken(null);
+    window.dispatchEvent(new CustomEvent(AUTH_CHANGE_EVENT));
     return;
   }
   writeLocalUser(null);
-}
-
-function translateFirebaseAuthError(err: unknown): string {
-  const code = (err as { code?: string })?.code ?? '';
-  switch (code) {
-    case 'auth/invalid-credential':
-    case 'auth/wrong-password':
-    case 'auth/user-not-found':
-      return 'Identifiants incorrects. Vérifiez votre adresse e-mail et votre mot de passe.';
-    case 'auth/email-already-in-use':
-      return 'Cette adresse e-mail est déjà associée à un compte existant.';
-    case 'auth/weak-password':
-      return 'Le mot de passe choisi est trop faible (minimum 6 caractères).';
-    case 'auth/invalid-email':
-      return "Le format de l'adresse e-mail est invalide.";
-    case 'auth/too-many-requests':
-      return 'Trop de tentatives rapprochées. Veuillez patienter quelques instants.';
-    default:
-      return (err as Error)?.message || 'Une erreur est survenue lors de l’authentification.';
-  }
 }

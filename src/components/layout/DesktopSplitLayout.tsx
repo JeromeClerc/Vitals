@@ -12,6 +12,7 @@ import type { RightPanelTab, VitalModuleTab } from '../../types';
 
 interface DesktopSplitLayoutProps {
   activeLeftTab: VitalModuleTab;
+  availableLeftTabs?: VitalModuleTab[];
   onSelectLeftTab: (tab: VitalModuleTab) => void;
   activeRightTab: RightPanelTab;
   onSelectRightTab: (tab: RightPanelTab) => void;
@@ -41,6 +42,7 @@ const LEFT_TABS: Array<{
  */
 export const DesktopSplitLayout: React.FC<DesktopSplitLayoutProps> = ({
   activeLeftTab,
+  availableLeftTabs,
   onSelectLeftTab,
   activeRightTab,
   onSelectRightTab,
@@ -48,12 +50,17 @@ export const DesktopSplitLayout: React.FC<DesktopSplitLayoutProps> = ({
   topRightContent,
   rightContent,
 }) => {
+  const visibleLeftTabs =
+    availableLeftTabs && availableLeftTabs.length > 0
+      ? LEFT_TABS.filter((t) => availableLeftTabs.includes(t.id))
+      : LEFT_TABS;
+
   return (
     <div className="mx-auto hidden w-full max-w-[1600px] flex-1 grid-cols-2 gap-5 px-4 py-4 md:grid lg:px-6">
-      {/* COLONNE GAUCHE (50%) : 5 modules de constantes */}
+      {/* COLONNE GAUCHE (50%) : modules de constantes activés */}
       <section className="flex min-w-0 flex-col rounded-2xl border border-slate-200/90 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap items-center gap-1 border-b border-slate-200/80 bg-slate-50/70 p-2 rounded-t-2xl dark:border-slate-800 dark:bg-slate-900/60">
-          {LEFT_TABS.map((tab) => {
+          {visibleLeftTabs.map((tab) => {
             const Icon = tab.icon;
             const active = activeLeftTab === tab.id;
             return (

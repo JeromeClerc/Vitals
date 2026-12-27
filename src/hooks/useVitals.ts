@@ -11,15 +11,13 @@ import {
   persistRecalculatedEntries,
   removeBloodPressureEntry,
   removeVitalEntry,
-  seedSampleDataForUser,
-  subscribeToBloodPressureEntries,
-  subscribeToHeartRateEntries,
-  subscribeToVitalEntries,
+  seedSampleDataForPatient,
+  subscribeToPatientVitalsBundle,
   upsertBloodPressureEntry,
   upsertBloodPressureWithHeartRate,
   upsertVitalEntry,
   upsertVitalWithHeartRate,
-} from '../services/firestoreService';
+} from '../services/vitalsDataService';
 import {
   analyzeBloodPressureWithGemini,
   analyzeVitalWithGemini,
@@ -84,39 +82,20 @@ export function useVitals(uid: string | null, profile: PatientProfile) {
     }
 
     setLoading(true);
-    let bpLoaded = false;
-    let vitalsLoaded = false;
-    let hrLoaded = false;
-
-    const checkDone = () => {
-      if (bpLoaded && vitalsLoaded && hrLoaded) {
+    const unsub = subscribeToPatientVitalsBundle(
+      uid,
+      (bundle) => {
+        setRawBpEntries(bundle.bpEntries);
+        setRawVitalEntries(bundle.vitalEntries);
+        setRawHeartRates(bundle.heartRates);
+        setLoading(false);
+      },
+      () => {
         setLoading(false);
       }
-    };
+    );
 
-    const unsubBp = subscribeToBloodPressureEntries(uid, (entries) => {
-      setRawBpEntries(entries);
-      bpLoaded = true;
-      checkDone();
-    });
-
-    const unsubVitals = subscribeToVitalEntries(uid, (entries) => {
-      setRawVitalEntries(entries);
-      vitalsLoaded = true;
-      checkDone();
-    });
-
-    const unsubHr = subscribeToHeartRateEntries(uid, (entries) => {
-      setRawHeartRates(entries);
-      hrLoaded = true;
-      checkDone();
-    });
-
-    return () => {
-      unsubBp();
-      unsubVitals();
-      unsubHr();
-    };
+    return unsub;
   }, [uid]);
 
   // Série unifiée de fréquence cardiaque (collection `heart_rate` + fallback legacy sans doublon)
@@ -426,7 +405,7 @@ export function useVitals(uid: string | null, profile: PatientProfile) {
 
   const loadSampleData = useCallback(async () => {
     if (!uid) return;
-    await seedSampleDataForUser(uid, profile);
+    await seedSampleDataForPatient(uid, profile);
   }, [uid, profile]);
 
   return {

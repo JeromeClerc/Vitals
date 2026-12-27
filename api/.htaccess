@@ -1,0 +1,10 @@
+RewriteEngine On
+
+# Transmet l'en-tête Authorization à PHP-FPM / FastCGI sur Infomaniak
+RewriteCond %{HTTP:Authorization} ^(.*)
+RewriteRule .* - [e=HTTP_AUTHORIZATION:%1]
+
+# Route toutes les requêtes API vers index.php
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^ index.php [QSA,L]

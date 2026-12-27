@@ -185,11 +185,50 @@ export interface PeriodFilter {
   customEnd?: string; // ISO YYYY-MM-DD
 }
 
+export type AccountType = 'organization' | 'independent' | 'private';
+
+export type OrganizationRole = 'admin' | 'manager' | 'caregiver';
+
 export interface AppUser {
   uid: string;
   email: string | null;
   displayName?: string | null;
+  accountType: AccountType;
+  organizationId?: string | null;
+  organizationName?: string | null;
+  orgRole?: OrganizationRole | null;
   isLocalMode?: boolean;
+}
+
+export interface OrganizationMember {
+  id: string;
+  email: string;
+  displayName: string;
+  role: OrganizationRole;
+  createdAt?: string;
+}
+
+export interface OrganizationInvitation {
+  id: string;
+  email: string;
+  role: OrganizationRole;
+  token: string;
+  status: 'pending' | 'accepted' | 'revoked';
+  expiresAt?: string;
+  createdAt?: string;
+  inviteUrl?: string;
+}
+
+export interface PatientRecord {
+  id: string;
+  ownerUserId: string;
+  organizationId?: string | null;
+  assignedUserId?: string | null;
+  assignedUserName?: string | null;
+  trackedVitals: VitalModuleTab[];
+  profile: PatientProfile;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 // ============================================================================

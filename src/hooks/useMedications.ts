@@ -16,9 +16,7 @@ import {
   deletePrescriptionWithIntakes,
   saveStockNotificationSettings,
   saveValidatedPrescriptionWithConflictResolutions,
-  subscribeToMedicationIntakes,
-  subscribeToPrescriptions,
-  subscribeToStockNotificationSettings,
+  subscribeToMedicationsBundle,
   toggleMedicationIntakeBatch,
   upsertPrescription,
 } from '../services/medicationFirestoreService';
@@ -41,34 +39,20 @@ export function useMedications(uid: string | null) {
     }
 
     setLoading(true);
-    let prescReady = false;
-    let intakesReady = false;
+    const unsub = subscribeToMedicationsBundle(
+      uid,
+      (bundle) => {
+        setPrescriptions(bundle.prescriptions);
+        setIntakeLogs(bundle.intakeLogs);
+        setNotificationSettings(bundle.notificationSettings);
+        setLoading(false);
+      },
+      () => {
+        setLoading(false);
+      }
+    );
 
-    const checkReady = () => {
-      if (prescReady && intakesReady) setLoading(false);
-    };
-
-    const unsubPresc = subscribeToPrescriptions(uid, (data) => {
-      setPrescriptions(data);
-      prescReady = true;
-      checkReady();
-    });
-
-    const unsubIntakes = subscribeToMedicationIntakes(uid, (data) => {
-      setIntakeLogs(data);
-      intakesReady = true;
-      checkReady();
-    });
-
-    const unsubNotif = subscribeToStockNotificationSettings(uid, (settings) => {
-      setNotificationSettings(settings);
-    });
-
-    return () => {
-      unsubPresc();
-      unsubIntakes();
-      unsubNotif();
-    };
+    return unsub;
   }, [uid]);
 
   const activePrescriptions = useMemo(
